@@ -472,7 +472,10 @@
 		let currentSessionSets = [];
 		let currentTargetSets = 0; // n° di serie previste dal target dell'esercizio corrente (per il conteggio delle mancanti e highlight)
         let editingSetIndex = null;
-		let currentEditState = { dayIdx: null, exIdx: null };
+		// Esercizio aperto nel form di Programma. `id` lo identifica; giorno e indice sono la sua posizione
+		// attuale, riallineata a ogni modifica della scheda (syncEditStateWithPlan, v1.13.0).
+		let currentEditState = { dayIdx: null, exIdx: null, id: null };
+		let planFormDays = [];   // i giorni elencati in #plan-day-select, nello stesso ordine
 		let volumeChartInstance = null;
 		// Grafico di Analisi (v1.12.0): le voci disegnate nell'ordine dei punti, le grandezze disegnate
 		// ('qty' = ripetizioni o secondi, 'load' = carico) e il punto toccato (null = nessuno).
@@ -2252,6 +2255,7 @@
 				db.last_day_index = -1;
 				db.cursor = null; // nuovo ciclo → riparte da Settimana 1 · Giorno 1 · Esercizio 1
 				clearSessionState(); pendingSessionRestore = null; // scarta la sessione in corso (fix #2)
+				cancelResetForm();   // il form era aperto sulla scheda sostituita
 				saveData();
 				alert(`Programma "${targetArc.name}" caricato!`);
 				switchTab('workout');
@@ -2833,8 +2837,8 @@
 		}
 
 		function startEditExercise(dIdx, eIdx) {
-			currentEditState = { dayIdx: dIdx, exIdx: eIdx };
 			const ex = db.plan.days[dIdx].exercises[eIdx];
+			currentEditState = { dayIdx: dIdx, exIdx: eIdx, id: ex.id };
 			document.getElementById('plan-day-select').value = dIdx;
 			document.getElementById('plan-exercise-name').value = ex.name;
 
@@ -2891,8 +2895,18 @@
 			document.getElementById('form-exercise-title').scrollIntoView({ behavior: 'smooth' });
 		}
 
+		// Ritrova per id l'esercizio aperto nel form: riordini ed eliminazioni ne cambiano la posizione, e
+		// "Aggiorna" scriveva sopra quello che aveva preso il suo posto. Se non esiste più, chiude il form.
+		function syncEditStateWithPlan() {
+			if (currentEditState.id === null) return;
+			const pos = findExerciseById(currentEditState.id);
+			if (!pos) { cancelResetForm(); return; }
+			currentEditState.dayIdx = pos.dayIdx;
+			currentEditState.exIdx = pos.exIdx;
+		}
+
 		function cancelResetForm() {
-			currentEditState = { dayIdx: null, exIdx: null };
+			currentEditState = { dayIdx: null, exIdx: null, id: null };
 			document.getElementById('plan-exercise-name').value = '';
 			const measureSel = document.getElementById('plan-measure'); if (measureSel) measureSel.value = 'reps';
 			toggleMeasureLabels();
@@ -2976,7 +2990,18 @@
 		function renderPlanTab() {
 			const daySelect = document.getElementById('plan-day-select');
 			if (!daySelect) return;
+			syncEditStateWithPlan();
+			// Con una modifica in corso i menu del form vanno ricostruiti senza perdere le scelte fatte.
+			const editing = currentEditState.id !== null;
+			const partnerSelect = document.getElementById('plan-superset-select');
+			const chosenDay = planFormDays[daySelect.value];
+			const chosenPartner = partnerSelect ? partnerSelect.value : '';
 			daySelect.innerHTML = db.plan.days.map((day, idx) => `<option value="${idx}">${esc(day.name)}</option>`).join('');
+			planFormDays = db.plan.days.slice();
+			if (editing) {
+				const dayIdx = db.plan.days.indexOf(chosenDay);
+				daySelect.value = dayIdx !== -1 ? dayIdx : currentEditState.dayIdx;
+			}
 			const container = document.getElementById('plan-preview-container');
 			if(!container) return;
 
@@ -2986,6 +3011,9 @@
 			}
 
 			populateSuperSetSelect();
+			if (editing && partnerSelect && [...partnerSelect.options].some(o => o.value === chosenPartner)) {
+				partnerSelect.value = chosenPartner;
+			}
 
 			container.innerHTML = db.plan.days.map((day, dIdx) => `
 				<div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow">
@@ -3356,6 +3384,7 @@
 				localStorage.clear(); // rimuove anche gym_session
 				pendingSessionRestore = null; // niente ripristino di una sessione del vecchio piano (fix #2)
 				db = { history: [], last_day_index: -1, planType: "brunaccioni", customWeeks: 4, plan: JSON.parse(JSON.stringify(initialPlan)), archives: [], cursor: null };
+				cancelResetForm();   // il form era aperto sulla scheda sostituita
 				saveData();
 				switchTab('workout');
 				alert("Applicazione resettata.");
