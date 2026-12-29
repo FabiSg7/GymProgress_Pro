@@ -9,13 +9,16 @@ I dati restano **solo sul tuo dispositivo** (nel `localStorage` del browser); no
 ## ✨ Funzionalità
 
 - **🏋️ Workout** — Selezioni fase/settimana, giorno ed esercizio; l'app calcola il **target programmato** e registri le serie realmente eseguite (peso × ripetizioni).
-  - ⏱️ **Timer di recupero** integrato: **si avvia da solo** dopo il salvataggio di una serie e riparte dal tempo pieno; resta comunque libero di **pausa / riprendi / reset** in qualsiasi momento. Avviso a fine tempo (vibrazione + segnale acustico).
-  - ⏭️ **Auto-avanzamento**: al salvataggio di un esercizio passa in automatico al successivo → a giorno completato al giorno dopo → a settimana completata alla settimana dopo → a programma finito ricomincia da Settimana 1 · Giorno 1. La selezione manuale di settimana/giorno/esercizio resta sempre disponibile.
+  - ⏱️ **Timer di recupero** integrato: **si avvia da solo** dopo il salvataggio di una serie e riparte dal tempo pieno; resta comunque libero di **pausa / riprendi / reset** in qualsiasi momento. Avviso a fine tempo (vibrazione + segnale acustico). Con recupero 0 non compare.
+  - 🔢 **Serie mancanti** accanto a *Registra Serie*: **(3)**, **(2)**, **(ultima)**, **(concluso)**.
+  - ⏭️ **Auto-avanzamento**: al salvataggio di un esercizio passa in automatico al successivo → a giorno completato al giorno dopo → a settimana completata alla settimana dopo → a programma finito ricomincia da Settimana 1 · Giorno 1. I giorni senza esercizi vengono saltati. La selezione manuale di settimana/giorno/esercizio resta sempre disponibile.
+  - 🔀 **Più esercizi in corso**: ogni esercizio tiene le sue serie finché non premi **✅ Esercizio Completato**, anche se passi a un altro o chiudi l'app. Nel menu quelli iniziati sono segnati (*Panca · 2 serie in corso*).
+  - ⚠️ **Avviso *Esercizio non completato***: a fine giorno, o riaprendo l'app dopo più di 4 ore, chiede che cosa fare delle serie lasciate a metà: **Salva**, **Completa** o **Elimina**.
   - 🔗 Supporto **Super Serie** (esercizio A + B in coppia): il secondario viene registrato insieme al primario (niente doppio conteggio del volume).
   - 🔄 Supporto **Circuito** (N esercizi in fila senza pausa, poi un recupero, ripetuto per più giri): registrazione un giro alla volta, peso opzionale, ogni esercizio ha la sua linea di volume.
   - ⏱️ Supporto **esercizi a tempo** (plank, wall sit, farmer's carry…): misurati in secondi con un **cronometro** integrato, sia standalone sia dentro circuiti/super serie.
-  - Badge "**Ultimo fatto / Prossimo suggerito**" per non perdere il filo della rotazione dei giorni.
-- **📅 Programma** — Crei e modifichi la scheda: giorni, esercizi (serie, ripetizioni, peso, recupero, nota logistica), riordino su/giù degli esercizi e **archivio** di più schede salvate.
+  - Badge "**Ultimo fatto / Prossimo**" con il nome dei due giorni, per non perdere il filo della rotazione.
+- **📅 Programma** — Crei e modifichi la scheda: giorni, esercizi (serie, ripetizioni, peso, recupero, nota logistica), riordino su/giù degli esercizi e **archivio** di più schede salvate. Caricando una scheda dall'archivio, o creandone una vuota, scegli se **conservare lo storico**. Puoi modificare la scheda anche durante un allenamento: le serie in corso restano al loro esercizio.
 - **📊 Analisi** — Grafico a linee per ciascun esercizio: il **tonnellaggio** (somma di peso × ripetizioni di ogni serie) quando c'è il carico, le **ripetizioni** o i **secondi** totali quando non c'è, entrambe le linee se l'esercizio ha sedute con e senza carico. Toccando un punto vedi da quali serie viene il valore.
 - **📜 Impostazioni & Storico** — **Backup Esporta/Importa** in JSON (per cambiare telefono senza perdere i dati), pulizia dello storico e reset totale. Lo **storico** delle serie registrate è **raggruppato per giorno** e si consulta con una **ricerca per nome dell'esercizio e per giorno**.
 
@@ -23,7 +26,7 @@ I dati restano **solo sul tuo dispositivo** (nel `localStorage` del browser); no
 
 | Modello | Descrizione |
 |---------|-------------|
-| **Protocollo Brunaccioni** | Mesociclo di **7 settimane**: 3 di accumulo del volume (serie crescenti a carico fisso), 3 di intensificazione (+5% di carico, una rep in meno, serie che riaccumulano) e **1 di scarico**. Porta anche il **RIR** (ripetizioni in riserva) settimana per settimana, secondo la **classe** che dichiari sull'esercizio (fondamentale / complementare / isolamento). A fine ciclo propone il **consolidamento dei carichi**. |
+| **Protocollo Brunaccioni** | Mesociclo di **7 settimane**: 3 di accumulo del volume (serie crescenti a carico fisso), 3 di intensificazione (+5% di carico, una rep in meno, serie che riaccumulano) e **1 di scarico**. Porta anche il **RIR** (ripetizioni in riserva) settimana per settimana, secondo la **classe** che dichiari sull'esercizio (fondamentale / complementare / isolamento). A fine ciclo propone il **consolidamento dei carichi**: la nuova base è il peso più alto tenuto in tutte le serie previste. |
 | **Personalizzata** | Durata ciclo a piacere, con progressione: incremento lineare del carico (+kg/settimana), incremento lineare delle ripetizioni, tabella settimana‑per‑settimana, o gestione libera. |
 
 ---
@@ -65,7 +68,7 @@ Poi apri **http://localhost:8000** nel browser.
 - **Vanilla JavaScript** — nessun framework; per usare l'app non serve alcuna build.
 - **[Tailwind CSS](https://tailwindcss.com/)** — **precompilato** in `tailwind.css` (dalla v1.11.0). Chi modifica le classi in `index.html` lo rigenera con il comando indicato in `tools/tailwind.config.js`.
 - **[Chart.js](https://www.chartjs.org/)** — via CDN, per i grafici del volume; caricato solo alla prima apertura di *Analisi* (dalla v1.11.0) e tenuto in cache per l'uso offline.
-- **Service Worker** — strategia *cache-first* con **runtime caching** (le risorse scaricate vengono memorizzate per l'uso offline successivo) e **prompt di aggiornamento** quando è disponibile una nuova versione.
+- **Service Worker** — strategia *cache-first* con **runtime caching** (le risorse scaricate vengono memorizzate per l'uso offline successivo) e **prompt di aggiornamento** quando è disponibile una nuova versione. Prima di installarla scarica i file dalla rete e controlla che siano della versione annunciata.
 - **`localStorage`** — persistenza dei dati lato client.
 
 ---
@@ -74,6 +77,8 @@ Poi apri **http://localhost:8000** nel browser.
 
 ```
 GymProgress_Pro/
+├── README.md                 # Questo file
+├── Decoder.html              # Ricostruisce i file del progetto dalle foto di una serie di codici QR
 ├── tools/                    # Strumenti di sviluppo (non servono per usare l'app)
 │   ├── tailwind.config.js    # Configurazione e comando per rigenerare tailwind.css
 │   ├── tailwind.input.css
@@ -90,12 +95,24 @@ GymProgress_Pro/
 
 ---
 
+## 📦 Pubblicare una nuova versione
+
+L'app è servita da GitHub Pages: ciò che arriva sul branch `main` va online in pochi minuti. A ogni nuova versione vanno aggiornati **insieme**, con lo **stesso numero**:
+
+1. `APP_VERSION` in `gymprogress-app/index.html`
+2. `CACHE_NAME` in `gymprogress-app/sw.js`
+3. il changelog qui sotto
+
+> ⚠️ Se i primi due numeri sono diversi, o se `CACHE_NAME` non cambia, i telefoni **restano sulla versione che hanno già**. Caricando i file uno alla volta non succede nulla di male: l'aggiornamento parte quando ci sono tutti e due.
+
+---
+
 ## 💾 Backup dei dati
 
 I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione o disinstallare l'app li elimina**. Per non perderli:
 
-- **Esporta Backup** (tab *Impostazioni*) scarica un file `gymprogress_backup_AAAA-MM-GG.json` con schede attive, schede archiviate e storico.
-- **Importa Backup** ricarica quel file su un altro dispositivo o dopo un reset. ⚠️ L'importazione **sovrascrive** tutti i dati attuali.
+- **Esporta Backup** (tab *Impostazioni*) scarica un file `gymprogress_backup_AAAA-MM-GG.json` con schede attive, schede archiviate e storico. Le serie non ancora completate **non** ne fanno parte: prima premi *Esercizio Completato*.
+- **Importa Backup** ricarica quel file su un altro dispositivo o dopo un reset. ⚠️ L'importazione **sovrascrive** tutti i dati attuali, comprese le serie in corso.
 
 ---
 
