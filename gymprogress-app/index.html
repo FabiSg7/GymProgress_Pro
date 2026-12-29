@@ -2373,9 +2373,12 @@
 			}
 		}
 
+		// Come il menu del partner e quello del giorno, si ricostruisce a ogni apertura di Programma: la voce
+		// scelta va rimessa, altrimenti un form lasciato a metà tornava in silenzio alla prima (v1.13.0).
 		function populateProgressionDropdownOptions() {
 			const select = document.getElementById('plan-progression');
 			if (!select) return;
+			const chosen = select.value;
 			if (db.planType === "brunaccioni") {
 				select.innerHTML = `<option value="brunaccioni">Brunaccioni (Esercizio Target)</option><option value="statico">Statica / Isolamento (Fisso)</option>`;
 			} else {
@@ -2387,7 +2390,9 @@
 					<option value="libera">Libera / Variazione Manuale</option>
 				`;
 			}
-			toggleStepInputVisibility();
+			const kept = [...select.options].some(o => o.value === chosen);
+			if (kept) select.value = chosen;
+			toggleStepInputVisibility(kept);
 		}
 
 		function populateSuperSetSelect() {
@@ -2406,10 +2411,13 @@
 				if (ex.type === 'circuit') return; // un circuito non può essere partner di super serie
 				html += `<option value="${esc(ex.id)}">${esc(ex.name)}</option>`;
 			});
+			const chosen = select.value;
 			select.innerHTML = html;
+			if ([...select.options].some(o => o.value === chosen)) select.value = chosen;
 		}
 
-		function toggleStepInputVisibility() {
+		// `keepWeekly`: la progressione non è cambiata, quindi le settimane già scritte a mano restano.
+		function toggleStepInputVisibility(keepWeekly = false) {
 			const progMode = document.getElementById('plan-progression').value;
 			const stepContainer = document.getElementById('step-increment-container');
 			const noteContainer = document.getElementById('generic-note-container');
@@ -2427,6 +2435,7 @@
 					noteContainer.className = "col-span-1";
 				} else if (progMode === "custom_table") {
 					weeklyTableContainer.classList.remove('hidden');
+					if (keepWeekly && document.getElementById('week-1-sets')) { syncIntensityFields(); return; }
 					
 					let existingTargets = null;
 					if (currentEditState.dayIdx !== null && currentEditState.exIdx !== null) {
@@ -2775,6 +2784,7 @@
 			saveData();
 			syncWorkoutWithPlan();
 			cancelResetForm();
+			planFormDays = [];   // dopo il salvataggio il form torna al primo giorno
 			renderPlanTab();
 		}
 
@@ -2833,6 +2843,7 @@
 			saveData();
 			syncWorkoutWithPlan();
 			cancelResetForm();
+			planFormDays = [];   // dopo il salvataggio il form torna al primo giorno
 			renderPlanTab();
 		}
 
@@ -2932,6 +2943,7 @@
 			const rirFixedSel = document.getElementById('plan-rir-fixed'); if (rirFixedSel) rirFixedSel.value = '2';
 			toggleStepInputVisibility();
 			populateSuperSetSelect();
+			document.getElementById('plan-superset-select').value = '';
 		}
 
 		function removeExercise(dIdx, eIdx) {
@@ -2991,17 +3003,13 @@
 			const daySelect = document.getElementById('plan-day-select');
 			if (!daySelect) return;
 			syncEditStateWithPlan();
-			// Con una modifica in corso i menu del form vanno ricostruiti senza perdere le scelte fatte.
-			const editing = currentEditState.id !== null;
-			const partnerSelect = document.getElementById('plan-superset-select');
 			const chosenDay = planFormDays[daySelect.value];
-			const chosenPartner = partnerSelect ? partnerSelect.value : '';
 			daySelect.innerHTML = db.plan.days.map((day, idx) => `<option value="${idx}">${esc(day.name)}</option>`).join('');
 			planFormDays = db.plan.days.slice();
-			if (editing) {
-				const dayIdx = db.plan.days.indexOf(chosenDay);
-				daySelect.value = dayIdx !== -1 ? dayIdx : currentEditState.dayIdx;
-			}
+			// Il form resta sul giorno scelto; se è stato eliminato, su quello dell'esercizio in modifica.
+			const keptDay = db.plan.days.indexOf(chosenDay);
+			if (keptDay !== -1) daySelect.value = keptDay;
+			else if (currentEditState.id !== null) daySelect.value = currentEditState.dayIdx;
 			const container = document.getElementById('plan-preview-container');
 			if(!container) return;
 
@@ -3011,9 +3019,6 @@
 			}
 
 			populateSuperSetSelect();
-			if (editing && partnerSelect && [...partnerSelect.options].some(o => o.value === chosenPartner)) {
-				partnerSelect.value = chosenPartner;
-			}
 
 			container.innerHTML = db.plan.days.map((day, dIdx) => `
 				<div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow">
