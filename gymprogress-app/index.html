@@ -55,12 +55,12 @@
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label for="workout-week-select" class="block text-xs text-gray-400 mb-1">Fase / Settimana</label>
-                        <select id="workout-week-select" class="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white text-xs font-semibold" onchange="loadPlannedExercises()">
+                        <select id="workout-week-select" class="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white text-xs font-semibold" onchange="changeWorkoutWeek()">
                         </select>
                     </div>
                     <div>
                         <label for="workout-day-select" class="block text-xs text-gray-400 mb-1">Seleziona Giorno</label>
-                        <select id="workout-day-select" class="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white text-xs font-semibold" onchange="loadPlannedExercises()">
+                        <select id="workout-day-select" class="w-full bg-gray-700 border border-gray-600 rounded-lg p-2 text-white text-xs font-semibold" onchange="changeWorkoutDay()">
                         </select>
                     </div>
                 </div>
@@ -492,14 +492,37 @@
 		let currentCircuit = null;   // riferimento all'oggetto circuito attivo nel Workout (o null)
 		let circuitDraftItems = [];  // bozza degli item del circuito nel form di Pianificazione
 
-		// Sessione IN CORSO salvata su disco (fix #2 v1.8.0): letta UNA volta al boot. currentSessionSets
-		// vive solo in RAM, quindi se il browser scarta la scheda in background (schermo bloccato a lungo /
-		// pressione memoria) i giri non ancora "Completati" andrebbero persi al reload. La rispecchiamo in
-		// localStorage a ogni modifica (persistSessionState) e la ripristiniamo se combacia con l'esercizio
-		// corrente (initOrRestoreSessionSets). Consumata una sola volta → nessun ripristino su cambi manuali.
-		let pendingSessionRestore = (() => {
-			try { return JSON.parse(localStorage.getItem('gym_session')) || null; } catch (e) { return null; }
-		})();
+		// Sessioni APERTE: serie registrate e non ancora completate, una voce per esercizio (chiave = id).
+		// Fino alla 1.12.1 ce n'era una sola e aprire un altro esercizio la svuotava senza avviso (v1.13.0).
+		// Stanno anche su disco: se il browser scarta la scheda in background (schermo bloccato a lungo /
+		// pressione memoria) si ritrovano al riavvio. Ogni voce:
+		//   mode, sets       come currentSessionMode / currentSessionSets
+		//   ex, partner      l'esercizio com'era mentre lo si eseguiva (misura, carico prescritto, voci)
+		//   week, at         settimana e istante dell'ultima serie
+		//   askedAt, dayEnd  ultimo avviso "non completato"; true = avviso di fine giorno ancora senza risposta
+		//   returnTo         dove tornare dopo averlo completato, se ripreso dall'avviso
+		const SESSIONS_KEY = 'gym_sessions';
+		const UNFINISHED_AFTER_MS = 4 * 60 * 60 * 1000;   // oltre, una sessione aperta è una dimenticanza
+		let openSessions = loadOpenSessions();
+
+		function loadOpenSessions() {
+			try {
+				const saved = JSON.parse(localStorage.getItem(SESSIONS_KEY));
+				if (saved && typeof saved === 'object') return saved;
+				// Formato fino alla 1.12.1: una sola sessione in 'gym_session', senza data né settimana.
+				const old = JSON.parse(localStorage.getItem('gym_session'));
+				localStorage.removeItem('gym_session');
+				const pos = old && Array.isArray(old.sets) && old.sets.length > 0 ? findExerciseById(old.exId) : null;
+				if (!pos) return {};
+				const partner = pos.ex.superSetWith ? pos.day.exercises.find(e => e.id === pos.ex.superSetWith) : null;
+				const migrated = { [old.exId]: {
+					mode: old.mode, sets: old.sets, ex: pos.ex, partner: partner || null,
+					week: (db.cursor && db.cursor.week) || 1, at: Date.now()
+				} };
+				localStorage.setItem(SESSIONS_KEY, JSON.stringify(migrated));
+				return migrated;
+			} catch (e) { return {}; }
+		}
 
 		// Riferimenti all'esercizio (e all'eventuale partner di super serie) attivi nel Workout:
 		// servono a conoscere la MISURA (reps vs tempo) in fase di add/edit/save senza risondare il piano.
@@ -628,46 +651,74 @@
 			saveData();
 		}
 
-		// Rispecchia la sessione IN CORSO (giri/serie non ancora "Completati") su localStorage (fix #2
-		// v1.8.0). currentSessionSets vive solo in RAM: se il browser scarta la scheda a schermo bloccato,
-		// al reload andrebbe persa. Chiamata a ogni aggiunta/modifica/eliminazione di serie nel Workout.
-		// Se non c'è nulla in corso rimuove la chiave (niente da ripristinare).
+		function writeOpenSessions() {
+			if (Object.keys(openSessions).length === 0) localStorage.removeItem(SESSIONS_KEY);
+			else localStorage.setItem(SESSIONS_KEY, JSON.stringify(openSessions));
+		}
+
+		// Rispecchia l'esercizio aperto fra le sessioni aperte e su disco. Chiamata a ogni
+		// aggiunta/modifica/eliminazione di serie nel Workout; senza serie, la sessione non esiste.
 		function persistSessionState() {
-			const daySel = document.getElementById('workout-day-select');
-			const exSel = document.getElementById('active-exercise-select');
-			if (!daySel || !exSel) return;
-			if (currentSessionSets.length === 0) { localStorage.removeItem('gym_session'); return; }
-			const exId = (currentExerciseRef && currentExerciseRef.id) ? currentExerciseRef.id : null;
-			localStorage.setItem('gym_session', JSON.stringify({
-				dayIdx: daySel.value, exIdx: exSel.value, exId: exId,
-				mode: currentSessionMode, sets: currentSessionSets
-			}));
+			if (!currentExerciseRef) return;
+			const id = currentExerciseRef.id;
+			if (currentSessionSets.length === 0) delete openSessions[id];
+			else openSessions[id] = {
+				...openSessions[id],
+				mode: currentSessionMode, sets: currentSessionSets, ex: currentExerciseRef, partner: currentPartnerRef,
+				week: selectedWorkoutWeek(), at: Date.now()
+			};
+			writeOpenSessions();
 		}
 
-		// Elimina la sessione salvata: a sessione completata/salvata o quando i dati vengono azzerati.
-		function clearSessionState() {
-			localStorage.removeItem('gym_session');
+		function selectedWorkoutWeek() {
+			return parseInt(document.getElementById('workout-week-select').value, 10) || 1;
 		}
 
-		// Inizializza currentSessionSets all'apertura di un esercizio: ripristina i giri/serie salvati
-		// SOLO se il backup su disco combacia con l'esercizio attivo (stesso giorno/indice/id e modalità);
-		// altrimenti parte pulita. È ONE-SHOT: consuma il pending al primo uso, così il ripristino avviene
-		// solo al boot e i normali cambi di esercizio ripartono sempre da zero (fix #2 v1.8.0).
-		function initOrRestoreSessionSets() {
-			const p = pendingSessionRestore;
-			pendingSessionRestore = null; // consuma comunque: il ripristino vale solo al primo boot
-			const daySel = document.getElementById('workout-day-select');
-			const exSel = document.getElementById('active-exercise-select');
-			const exId = (currentExerciseRef && currentExerciseRef.id) ? currentExerciseRef.id : null;
-			if (p && Array.isArray(p.sets) && p.sets.length > 0 &&
-				p.mode === currentSessionMode && p.exId === exId &&
-				daySel && exSel &&
-				String(p.dayIdx) === String(daySel.value) &&
-				String(p.exIdx) === String(exSel.value)) {
-				currentSessionSets = p.sets;
-			} else {
+		// Chiude una sessione aperta (già salvata nello storico, o eliminata); se è quella a video, la svuota.
+		function dropSession(id) {
+			delete openSessions[id];
+			writeOpenSessions();
+			if (currentExerciseRef && currentExerciseRef.id === id) {
 				currentSessionSets = [];
+				editingSetIndex = null;
+				renderCurrentSets();
+				updateSetCounter();
 			}
+		}
+
+		function dropAllSessions() {
+			openSessions = {};
+			writeOpenSessions();
+		}
+
+		// Le serie registrate si possono riprendere solo se l'esercizio ha ancora la stessa forma: stessa
+		// modalità, stessa misura, stesso partner, stesse voci di circuito.
+		function sessionShape(mode, ex, partner) {
+			if (mode === 'circuit') return 'circuit|' + (ex.items || []).map(it => `${it.name}:${exMeasure(it)}`).join('|');
+			return [mode, exMeasure(ex), mode === 'superset' && partner ? partner.id + ':' + exMeasure(partner) : ''].join('|');
+		}
+
+		// Inizializza currentSessionSets all'apertura di un esercizio, riprendendo le serie lasciate a metà.
+		// Se nel frattempo l'esercizio è cambiato di forma in Programma le serie non si possono più mostrare:
+		// vanno nello storico com'erano, non perse.
+		function initOrRestoreSessionSets() {
+			currentSessionSets = [];
+			const id = currentExerciseRef ? currentExerciseRef.id : null;
+			const session = openSessions[id];
+			if (!session) return;
+			if (sessionShape(session.mode, session.ex, session.partner) !== sessionShape(currentSessionMode, currentExerciseRef, currentPartnerRef)) {
+				recordSession(session);
+				dropSession(id);
+				saveData();
+				alert(`"${sessionName(session)}" è cambiato in Programma. Quello che avevi già registrato (${sessionCount(session)}) è stato salvato nello storico.`);
+				return;
+			}
+			currentSessionSets = session.sets;
+			// Aperto sotto un'altra settimana: le serie seguono la settimana scelta.
+			session.week = selectedWorkoutWeek();
+			session.ex = currentExerciseRef;
+			session.partner = currentPartnerRef;
+			writeOpenSessions();
 		}
 
 		function switchTab(tabId) {
@@ -983,17 +1034,42 @@
 			return db.plan.days.map((day, idx) => `<option value="${idx}">${esc(day.name.split(":")[0])}</option>`).join('');
 		}
 
-		// Nasconde i "secondari" di una super serie: vengono registrati insieme al primario. `keepId`:
-		// esercizio da elencare comunque (quello in corso, se è diventato secondario nel frattempo).
+		// Nasconde i "secondari" di una super serie: vengono registrati insieme al primario. Restano in
+		// elenco `keepId` e quelli con serie non completate, se sono diventati secondari nel frattempo.
 		function workoutExerciseOptionsHtml(dayIdx, keepId = null) {
 			return db.plan.days[dayIdx].exercises
 				.map((ex, idx) => ({ ex, idx }))
-				.filter(o => o.ex.id === keepId || !isSecondaryOfSuperSet(dayIdx, o.ex.id))
+				.filter(o => o.ex.id === keepId || openSessions[o.ex.id] || !isSecondaryOfSuperSet(dayIdx, o.ex.id))
 				.map(o => `<option value="${o.idx}">${esc(o.ex.name)}</option>`).join('');
 		}
 
-		// Riallinea il Workout dopo una modifica alla scheda (v1.13.0). I menu, il cursore e la sessione
-		// su disco indicano l'esercizio per POSIZIONE: se in Programma la lista cambia, la posizione passa
+		// "Panca · 2 serie in corso" nel menu, per gli esercizi lasciati a metà diversi da quello aperto (di
+		// quello le serie sono già a video). Aggiorna solo i testi: la selezione non cambia.
+		function markOpenSessionsInMenu() {
+			const day = db.plan.days[document.getElementById('workout-day-select').value];
+			if (!day) return;
+			[...document.getElementById('active-exercise-select').options].forEach(o => {
+				const ex = day.exercises[o.value];
+				if (!ex) return;
+				const session = (currentExerciseRef && currentExerciseRef.id === ex.id) ? null : openSessions[ex.id];
+				o.textContent = ex.name + (session ? ` · ${sessionCount(session)} in corso` : '');
+			});
+		}
+
+		// Cambio di settimana dal menu: si resta sull'esercizio aperto (v1.13.0, prima tornava al primo).
+		function changeWorkoutWeek() {
+			loadPlannedExercises(document.getElementById('active-exercise-select').value);
+		}
+
+		// Cambio di giorno dal menu: si apre il primo esercizio lasciato a metà, se c'è.
+		function changeWorkoutDay() {
+			const day = db.plan.days[document.getElementById('workout-day-select').value];
+			const started = day ? day.exercises.findIndex(ex => openSessions[ex.id]) : -1;
+			loadPlannedExercises(started !== -1 ? started : undefined);
+		}
+
+		// Riallinea il Workout dopo una modifica alla scheda (v1.13.0). I menu e il cursore
+		// indicano l'esercizio per POSIZIONE: se in Programma la lista cambia, la posizione passa
 		// a un altro esercizio e le serie finivano sotto il suo nome. Qui si ritrova per id quello in corso
 		// e si aggiornano solo le posizioni: serie, timer e cronometro restano come sono.
 		function syncWorkoutWithPlan() {
@@ -1008,9 +1084,9 @@
 			daySel.value = pos.dayIdx;
 			exSel.innerHTML = workoutExerciseOptionsHtml(pos.dayIdx, pos.ex.id);
 			exSel.value = pos.exIdx;
+			markOpenSessionsInMenu();
 			updateLastDoneBadge();
 			persistWorkoutCursor();
-			persistSessionState();   // il ripristino al riavvio confronta anche la posizione
 		}
 
 		// `restoreExIdx` (opzionale): indice esercizio da riselezionare dopo aver ricostruito il menu
@@ -1379,8 +1455,8 @@
 				completeBtn.innerText = isSuperSet ? "✅ Super Serie Completata" : "✅ Esercizio Completato";
 			}
 
-			// Ripristina i set salvati se combaciano con questo esercizio (solo al boot), altrimenti []
-			initOrRestoreSessionSets();
+			initOrRestoreSessionSets();   // riprende le serie lasciate a metà, se ce ne sono
+			markOpenSessionsInMenu();
             editingSetIndex = null;
 			renderCurrentSets();
 			updateSetCounter();
@@ -1440,8 +1516,8 @@
 			const completeBtn = document.getElementById('btn-complete-workout');
 			if (completeBtn) completeBtn.innerText = "✅ Circuito Completato";
 
-			// Ripristina i giri salvati se combaciano con questo circuito (solo al boot), altrimenti []
-			initOrRestoreSessionSets();
+			initOrRestoreSessionSets();   // riprende i giri lasciati a metà, se ce ne sono
+			markOpenSessionsInMenu();
 			editingSetIndex = null;
 			renderCurrentSets();
 			updateSetCounter();
@@ -1609,6 +1685,7 @@
             // in primo piano riacquisiscilo se un consumer è ancora attivo — timer di recupero O un
             // cronometro esercizi-a-tempo (v1.8.0). updateWakeLock() decide in base allo stato.
             updateWakeLock();
+            checkForgottenSessions();   // l'app può restare in memoria per giorni senza riavviarsi
         });
 
         // Chiede (una sola volta) il permesso per le notifiche di sistema. DEVE partire da un
@@ -2089,83 +2166,77 @@
 				: 'Nessun carico modificato: il ciclo si ripete sugli stessi pesi.');
 		}
 
-		// Scrive nello storico le serie della sessione in corso. L'esercizio è quello APERTO nel Workout
-		// (currentExerciseRef), non quello che ora occupa la sua posizione in lista (v1.13.0): misura e
-		// carico prescritto sono quelli mostrati mentre lo si eseguiva, il nome è quello attuale.
-		function recordSessionInHistory() {
-			const week = parseInt(document.getElementById('workout-week-select').value, 10);
-			const ex = currentExerciseRef;
-			// Esercizio eliminato, o trasformato in circuito (che nello storico non ha un nome suo): vale il
-			// nome con cui è stato eseguito.
-			const nameOf = (o) => {
-				const pos = findExerciseById(o.id);
-				return (pos && pos.ex.type !== 'circuit') ? pos.ex.name : o.name;
-			};
-			const today = new Date().toLocaleDateString('it-IT');
-			// `targetWeight`: il carico prescritto oggi, lo stesso mostrato nel Target Programmato. Serve
+		function todayLabel(ms = Date.now()) {
+			return new Date(ms).toLocaleDateString('it-IT');
+		}
+
+		// Nome attuale di un esercizio, dal suo id: in Programma può essere stato rinominato mentre lo si
+		// eseguiva. Se è stato eliminato, o trasformato in circuito (che nello storico non ha un nome suo),
+		// vale quello con cui è stato eseguito.
+		function currentNameOf(o) {
+			const pos = findExerciseById(o.id);
+			return (pos && (pos.ex.type === 'circuit') === (o.type === 'circuit')) ? pos.ex.name : o.name;
+		}
+		function sessionName(s) {
+			return currentNameOf(s.ex) + (s.mode === 'superset' && s.partner ? ` + ${currentNameOf(s.partner)}` : '');
+		}
+		function sessionCount(s) {
+			const n = s.sets.length;
+			return s.mode === 'circuit' ? `${n} ${n === 1 ? 'giro' : 'giri'}` : `${n} serie`;
+		}
+
+		// Scrive nello storico le serie di una sessione aperta. L'esercizio è quello ESEGUITO (session.ex),
+		// non quello che ora occupa la sua posizione in lista (v1.13.0): misura e carico prescritto sono
+		// quelli mostrati mentre lo si eseguiva. `date`: di norma il giorno dell'ultima serie.
+		function recordSession(session, date = todayLabel(session.at)) {
+			const week = session.week;
+			const ex = session.ex;
+			// `targetWeight`: il carico prescritto, lo stesso mostrato nel Target Programmato. Serve
 			// a prefillWeight() per capire se la prescrizione è cambiata da allora (v1.11.0).
 			const targetWeightOf = (o) => parseFloat(getCalculatedTarget(o, week).weight) || 0;
 
-			if (currentSessionMode === 'circuit') {
+			if (session.mode === 'circuit') {
 				// Ogni item del circuito diventa una voce di storico separata (linea di volume propria).
 				// Per l'item i-esimo, i suoi set sono i valori di quell'item in TUTTI i giri registrati.
 				// `measure` si porta dietro l'unità (time/reps) così il grafico calcola la metrica giusta.
-				const items = (currentCircuit && Array.isArray(currentCircuit.items)) ? currentCircuit.items : [];
-				items.forEach((it, i) => {
-					const setsForItem = currentSessionSets
+				(Array.isArray(ex.items) ? ex.items : []).forEach((it, i) => {
+					const setsForItem = session.sets
 						.map(round => (round.items && round.items[i]) ? { weight: round.items[i].weight, reps: round.items[i].reps } : null)
 						.filter(Boolean);
 					if (setsForItem.length === 0) return;
 					// Item di circuito: il target è il peso del piano, senza progressione (regola #8).
-					db.history.push({ date: today, week: week, exercise: it.name, sets: setsForItem, measure: exMeasure(it), targetWeight: parseFloat(it.weight) || 0 });
+					db.history.push({ date, week, exercise: it.name, sets: setsForItem, measure: exMeasure(it), targetWeight: parseFloat(it.weight) || 0 });
 				});
-			} else if (currentSessionMode === 'superset') {
-				const partnerEx = currentPartnerRef;
-
-				db.history.push({
-					date: today,
-					week: week,
-					exercise: nameOf(ex),
-					sets: currentSessionSets.map(s => s.exA),
-					measure: exMeasure(ex),
-					targetWeight: targetWeightOf(ex)
-				});
-
-				db.history.push({
-					date: today,
-					week: week,
-					exercise: nameOf(partnerEx),
-					sets: currentSessionSets.map(s => s.exB),
-					measure: exMeasure(partnerEx),
-					targetWeight: targetWeightOf(partnerEx)
-				});
-			} else {
-				db.history.push({
-					date: today,
-					week: week,
-					exercise: nameOf(ex),
-					sets: currentSessionSets,
-					measure: exMeasure(ex),
-					targetWeight: targetWeightOf(ex)
-				});
+				return;
 			}
-
-			clearSessionState(); // sessione confluita nello storico: rimuovi il backup su disco (fix #2)
-			currentSessionSets = [];
-			editingSetIndex = null;
-			renderCurrentSets();
+			const push = (o, sets) => db.history.push({
+				date, week, exercise: currentNameOf(o), sets, measure: exMeasure(o), targetWeight: targetWeightOf(o)
+			});
+			if (session.mode === 'superset') {
+				push(ex, session.sets.map(s => s.exA));
+				push(session.partner, session.sets.map(s => s.exB));
+			} else {
+				push(ex, session.sets);
+			}
 		}
 
-		// Prima di togliere dalla scheda uno o più esercizi: true se fra questi c'è quello con serie
-		// registrate e non ancora completate.
-		function hasUnsavedSetsOn(exercises) {
-			return currentSessionSets.length > 0 && !!currentExerciseRef && exercises.some(e => e.id === currentExerciseRef.id);
+		// Prima di togliere dalla scheda uno o più esercizi: le loro sessioni aperte.
+		function openSessionsOf(exercises) {
+			return exercises.map(e => openSessions[e.id]).filter(Boolean);
 		}
 
-		// Frase da aggiungere alla richiesta di conferma quando l'eliminazione chiude una sessione in corso.
-		function unsavedSetsNote() {
-			const n = currentSessionSets.length;
-			if (currentSessionMode === 'circuit') {
+		// Totale delle serie (o giri) non ancora completate, per i messaggi: "2 serie", "1 giro".
+		function unsavedTotal(sessions) {
+			const n = sessions.reduce((tot, s) => tot + s.sets.length, 0);
+			const circuits = sessions.length > 0 && sessions.every(s => s.mode === 'circuit');
+			return { n, circuits };
+		}
+
+		// Frase da aggiungere alla richiesta di conferma quando l'eliminazione chiude una sessione aperta.
+		function unsavedSetsNote(sessions) {
+			const { n, circuits } = unsavedTotal(sessions);
+			if (n === 0) return '';
+			if (circuits) {
 				return n === 1 ? "\n\nHai 1 giro registrato e non ancora completato: verrà salvato nello storico."
 					: `\n\nHai ${n} giri registrati e non ancora completati: verranno salvati nello storico.`;
 			}
@@ -2180,13 +2251,36 @@
 
 			if(currentSessionSets.length === 0) return alert("Inserisci almeno una serie.");
 
-			recordSessionInHistory();
+			const session = openSessions[currentExerciseRef.id];
+			recordSession(session, todayLabel());
+			dropSession(currentExerciseRef.id);
 			db.last_day_index = parseInt(dayIdx, 10);
 			saveData();
 			updateLastDoneBadge();
+			finishExercise(session.returnTo);
+		}
 
-			// Avanza il cursore (esercizio → giorno → settimana → ricomincia) e adatta il messaggio.
-			const phase = advanceWorkoutCursor();
+		// Dopo aver completato l'esercizio aperto: torna dove si era, se era stato ripreso dall'avviso, e poi
+		// avanza. Prima di lasciare il giorno chiede che cosa fare degli esercizi rimasti a metà (v1.13.0).
+		function finishExercise(returnTo) {
+			if (returnTo && openExerciseInWorkout(returnTo.exId, returnTo.week) && !returnTo.advance) {
+				alert("✅ Esercizio salvato! Torno all'esercizio di prima.");
+				return;
+			}
+			const exSel = document.getElementById('active-exercise-select');
+			const lastOfDay = exSel.selectedIndex >= exSel.options.length - 1;
+			if (lastOfDay && Object.keys(openSessions).length > 0) {
+				resetTimer();   // l'esercizio è finito: il suo recupero non deve suonare dietro l'avviso
+				Object.values(openSessions).forEach(s => { s.dayEnd = true; });
+				writeOpenSessions();
+				showUnfinished(true);
+				return;
+			}
+			announceAdvance(advanceWorkoutCursor());
+		}
+
+		// Messaggio dopo l'avanzamento, secondo la fase raggiunta (vedi advanceWorkoutCursor).
+		function announceAdvance(phase) {
 			// Fine ciclo: il riepilogo si annuncia solo se comparirà davvero (solo Brunaccioni, solo
 			// esercizi target); il numero di settimane è quello del piano, non un "7" scritto a mano.
 			const review = phase === 'restart' && collectMesocycleOutcome().length > 0;
@@ -2203,6 +2297,128 @@
 			// Mesociclo concluso → riepilogo con consolidamento dei carichi (v1.9.0). Va DOPO l'alert:
 			// è un overlay, e mostrarlo prima lo lascerebbe sotto un dialogo nativo bloccante.
 			if (review) reviewMesocycleEnd();
+		}
+
+		// Porta il Workout su un esercizio, dato il suo id. false = non è più in scheda.
+		function openExerciseInWorkout(exId, week) {
+			const pos = findExerciseById(exId);
+			if (!pos) return false;
+			db.cursor = { week, dayIdx: pos.dayIdx, exIdx: pos.exIdx };
+			switchTab('workout');
+			renderWorkoutSelectors();
+			return true;
+		}
+
+		// ============================================================================
+		// ESERCIZI NON COMPLETATI (v1.13.0)
+		// ============================================================================
+		// Le serie registrate senza premere "Esercizio Completato" sono una dimenticanza: l'app non decide da
+		// sola, chiede per ognuna se salvarla, completarla o eliminarla. L'avviso compare
+		//  - a fine giorno (finishExercise), prima di passare al successivo;
+		//  - alla riapertura dell'app, se dall'ultima serie sono passate più di UNFINISHED_AFTER_MS.
+		// Non si può chiudere senza scegliere; "Completa" non perde nulla.
+		// `advance`: dopo l'ultima risposta il Workout passa all'esercizio successivo a quello aperto.
+		let unfinishedState = null;   // { ids, advance } mentre l'avviso è a video
+
+		function showUnfinished(advance, ids = Object.keys(openSessions)) {
+			unfinishedState = { ids, advance };
+			renderUnfinished();
+		}
+
+		function checkForgottenSessions() {
+			if (unfinishedState || document.getElementById('consol-overlay') || document.getElementById('history-choice-overlay')) return;
+			const entries = Object.entries(openSessions);
+			// Avviso di fine giorno rimasto senza risposta (app chiusa): riprende da lì.
+			if (entries.some(([, s]) => s.dayEnd)) { showUnfinished(true); return; }
+			const forgotten = entries.filter(([, s]) => Date.now() - Math.max(s.at || 0, s.askedAt || 0) > UNFINISHED_AFTER_MS);
+			if (forgotten.length > 0) showUnfinished(false, forgotten.map(([id]) => id));
+		}
+
+		function renderUnfinished() {
+			document.getElementById('unfinished-overlay')?.remove();
+			const rows = unfinishedState.ids.map((id, i) => {
+				const s = openSessions[id];
+				const pos = findExerciseById(id);
+				const planned = s.mode === 'circuit' ? (s.ex.rounds || 0) : getCalculatedTarget(s.ex, s.week).sets;
+				return `
+					<div class="p-2.5 rounded-lg bg-gray-900/70 border border-gray-700 space-y-2">
+						<div>
+							<strong class="text-sm text-indigo-200">${esc(sessionName(s))}</strong>
+							<span class="block text-xs text-amber-400">${sessionCount(s)}${planned > 0 ? ` su ${esc(planned)}` : ''}</span>
+							<span class="block text-[11px] text-gray-400">${pos ? esc(pos.day.name.split(":")[0]) + ' · ' : ''}Settimana ${esc(s.week)} · ${esc(historyDay(todayLabel(s.at)).label)}</span>
+						</div>
+						<div class="grid grid-cols-3 gap-2">
+							<button onclick="answerUnfinished(${i}, 'save')" class="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 rounded-lg text-xs">✅ Salva</button>
+							<button onclick="answerUnfinished(${i}, 'resume')" class="bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 rounded-lg text-xs">▶ Completa</button>
+							<button onclick="answerUnfinished(${i}, 'delete')" class="bg-gray-700 hover:bg-gray-600 text-white font-semibold py-2 rounded-lg text-xs">🗑️ Elimina</button>
+						</div>
+					</div>`;
+			}).join('');
+			const one = unfinishedState.ids.length === 1;
+			const overlay = document.createElement('div');
+			overlay.id = 'unfinished-overlay';
+			overlay.className = 'fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4';
+			overlay.innerHTML = `
+				<div class="bg-gray-800 rounded-2xl border border-indigo-800 max-w-md w-full max-h-[85vh] overflow-y-auto p-4 space-y-3">
+					<h2 class="text-base font-bold text-amber-400">⚠️ ${one ? 'Esercizio non completato' : 'Esercizi non completati'}</h2>
+					<p class="text-[11px] text-gray-400 leading-relaxed">
+						Hai registrato delle serie senza premere «Completato». <strong class="text-gray-200">Salva</strong> le mette
+						nello storico così come sono, <strong class="text-gray-200">Completa</strong> ti riporta all'esercizio per
+						aggiungere quelle che mancano, <strong class="text-gray-200">Elimina</strong> le cancella.
+					</p>
+					<div class="space-y-2">${rows}</div>
+				</div>`;
+			document.body.appendChild(overlay);
+		}
+
+		function closeUnfinished() {
+			document.getElementById('unfinished-overlay')?.remove();
+			unfinishedState = null;
+		}
+
+		// Il pulsante passa l'indice della riga, non l'id: un testo di un backup dentro un onclick="…"
+		// verrebbe decodificato dall'HTML prima di arrivare al JS, e esc() non basta.
+		function answerUnfinished(i, action) {
+			if (!unfinishedState) return;
+			const id = unfinishedState.ids[i];
+			const session = openSessions[id];
+			if (!session) return;
+			const openId = currentExerciseRef ? currentExerciseRef.id : null;
+
+			if (action === 'resume') {
+				const { advance } = unfinishedState;
+				const now = Date.now();
+				// Gli altri dell'elenco si richiederanno a fine giorno, non mentre si completa questo.
+				Object.values(openSessions).forEach(s => { delete s.dayEnd; s.askedAt = now; });
+				if (openId && openId !== id) session.returnTo = { exId: openId, week: selectedWorkoutWeek(), advance };
+				writeOpenSessions();
+				closeUnfinished();
+				openExerciseInWorkout(id, session.week);
+				return;
+			}
+			if (action === 'delete' && !confirm(`Eliminare ${sessionCount(session)} di "${sessionName(session)}"?`)) return;
+			if (action === 'save') {
+				recordSession(session);
+				const pos = findExerciseById(id);
+				if (pos) db.last_day_index = pos.dayIdx;
+				if (id === openId) {   // era l'esercizio aperto: come premere "Completato"
+					unfinishedState.advance = true;
+					unfinishedState.returnTo = session.returnTo;
+				}
+				saveData();
+			}
+			dropSession(id);
+			updateLastDoneBadge();
+			unfinishedState.ids.splice(i, 1);
+			if (unfinishedState.ids.length > 0) { renderUnfinished(); return; }
+
+			const { advance, returnTo } = unfinishedState;
+			closeUnfinished();
+			if (advance) { finishExercise(returnTo); return; }
+			markOpenSessionsInMenu();
+			updateSetCounter();
+			const saveBtn = document.getElementById('btn-save-temp-set');
+			if (saveBtn) saveBtn.innerText = saveButtonLabel();   // la serie eliminata poteva essere in modifica
 		}
 
 		function archiveCurrentPlan() {
@@ -2291,8 +2507,8 @@
 			// mostrare le due cifre separate evita di chiamare "serie" quelle che sono registrazioni.
 			const logs = (db.history || []).length;
 			const sets = (db.history || []).reduce((tot, h) => tot + ((h.sets || []).length), 0);
-			const unsaved = currentSessionSets.length;
-			return { logs, sets, unsaved, any: logs > 0 || unsaved > 0 };
+			const { n: unsaved, circuits } = unsavedTotal(Object.values(openSessions));
+			return { logs, sets, unsaved, circuits, any: logs > 0 || unsaved > 0 };
 		}
 
 		// Riquadro comune a "Crea Nuovo Programma Vuoto" (v1.9.2) e al caricamento di un archivio (v1.13.0):
@@ -2303,9 +2519,8 @@
 		// `apply`: nome della funzione da chiamare con keepHistory true/false.
 		function openHistoryChoice({ title, intro, apply, confirmLabel }) {
 			if (document.getElementById('history-choice-overlay')) return;   // già aperto: niente doppioni
-			const { logs, sets, unsaved, any } = historyChoiceCounts();
-			const inCircuit = currentSessionMode === 'circuit';
-			const unsavedText = `<strong class="text-gray-200">${unsaved}</strong> ${inCircuit
+			const { logs, sets, unsaved, circuits, any } = historyChoiceCounts();
+			const unsavedText = `<strong class="text-gray-200">${unsaved}</strong> ${circuits
 				? (unsaved === 1 ? 'giro non ancora completato' : 'giri non ancora completati')
 				: (unsaved === 1 ? 'serie non ancora completata' : 'serie non ancora completate')}`;
 			const logsText = `Lo storico contiene <strong class="text-gray-200">${logs}</strong> ${logs === 1 ? 'registrazione' : 'registrazioni'} (${sets} serie in totale)`;
@@ -2345,7 +2560,7 @@
 			document.getElementById('history-choice-overlay')?.remove();
 		}
 
-		// Chiude la sessione in corso senza salvarla: serie, cronometri, timer e copia su disco. Va chiamata
+		// Chiude tutte le sessioni aperte senza salvarle: serie, cronometri, timer e copia su disco. Va chiamata
 		// ogni volta che la scheda viene SOSTITUITA: con una sessione aperta switchTab('workout') non
 		// ridisegna, e restava a video l'esercizio della scheda vecchia (v1.13.0).
 		function discardActiveSession() {
@@ -2356,8 +2571,7 @@
 			currentPartnerRef = null;
 			currentCircuit = null;
 			currentTargetSets = 0;
-			pendingSessionRestore = null;
-			clearSessionState();
+			dropAllSessions();
 			resetTimer();
 			renderCurrentSets();
 		}
@@ -2371,7 +2585,7 @@
 		//    NUOVO piano che non è stato eseguito).
 		function replaceActivePlan(keepHistory, install) {
 			if (!keepHistory) db.history = [];
-			else if (currentSessionSets.length > 0 && currentExerciseRef) recordSessionInHistory();
+			else Object.values(openSessions).forEach(s => recordSession(s));
 			discardActiveSession();
 			install();
 			db.last_day_index = -1;
@@ -3009,10 +3223,10 @@
 		}
 
 		function removeExercise(dIdx, eIdx) {
-			const unsaved = hasUnsavedSetsOn([db.plan.days[dIdx].exercises[eIdx]]);
-			if(confirm("Eliminare l'esercizio?" + (unsaved ? unsavedSetsNote() : ''))) {
+			const unsaved = openSessionsOf([db.plan.days[dIdx].exercises[eIdx]]);
+			if(confirm("Eliminare l'esercizio?" + unsavedSetsNote(unsaved))) {
 				const removedId = db.plan.days[dIdx].exercises[eIdx].id;
-				if (unsaved) { recordSessionInHistory(); db.last_day_index = dIdx; }
+				unsaved.forEach(s => { recordSession(s); dropSession(s.ex.id); db.last_day_index = dIdx; });
 
 				db.plan.days[dIdx].exercises.splice(eIdx, 1);
 
@@ -3028,9 +3242,9 @@
 		}
 
 		function removeDay(dIdx) {
-			const unsaved = hasUnsavedSetsOn(db.plan.days[dIdx].exercises);
-			if(confirm("Eliminare intero blocco giorno?" + (unsaved ? unsavedSetsNote() : ''))) {
-				if (unsaved) recordSessionInHistory();
+			const unsaved = openSessionsOf(db.plan.days[dIdx].exercises);
+			if(confirm("Eliminare intero blocco giorno?" + unsavedSetsNote(unsaved))) {
+				unsaved.forEach(s => { recordSession(s); dropSession(s.ex.id); });
 				db.plan.days.splice(dIdx, 1);
 				db.last_day_index = -1;
 				saveData();
@@ -3422,7 +3636,7 @@
 							db.cursor = importedDb.cursor || null;
 
 							saveData();
-							clearSessionState(); // scarta una sessione del vecchio piano prima del reload (fix #2)
+							dropAllSessions(); // scarta le sessioni del vecchio piano prima del reload (fix #2)
 							alert("Importazione completata con successo!");
 							location.reload();
 						}
@@ -3448,7 +3662,7 @@
 
 		function fullAppReset() {
 			if(confirm("💥 Cancellare tutto DEFINITIVAMENTE? Perderai schede attive, archivio e grafici.")) {
-				localStorage.clear(); // rimuove anche gym_session
+				localStorage.clear(); // rimuove anche le sessioni aperte
 				discardActiveSession(); // niente sessione né ripristino del vecchio piano (fix #2)
 				db = { history: [], last_day_index: -1, planType: "brunaccioni", customWeeks: 4, plan: JSON.parse(JSON.stringify(initialPlan)), archives: [], cursor: null };
 				cancelResetForm();   // il form era aperto sulla scheda sostituita
@@ -3611,6 +3825,7 @@
 				footerVersion.innerText = `v${APP_VERSION} `;
 			}
 			renderWorkoutSelectors();
+			checkForgottenSessions();
 
             if ('serviceWorker' in navigator) {
                 navigator.serviceWorker.register(`./sw.js?v=${APP_VERSION}`)
