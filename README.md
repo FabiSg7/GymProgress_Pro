@@ -101,6 +101,12 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
 
 ## 📝 Changelog
 
+### v1.13.0
+- **Accanto a *Registra Serie* vedi quante serie mancano.** Prima compariva solo **(ultima)** sull'ultima serie prevista. Ora il conteggio c'è dalla prima: con 3 serie in programma leggi **(3)**, poi **(2)**, poi **(ultima)** e, quando le hai fatte tutte, **(concluso)** in verde. Il numero conta anche la serie che stai per registrare.
+  - Vale anche per i **giri** della super serie e del circuito, e per gli esercizi a tempo.
+  - Dopo **(concluso)** puoi comunque registrare serie in più, come prima. Se elimini una serie, il conteggio torna indietro.
+- Nessuna migrazione dei dati.
+
 ### v1.12.1
 - **Workout più compatto: due riquadri invece di quattro.** *Fase / Settimana*, *Seleziona Giorno* e *Seleziona Esercizio* ora stanno in un riquadro solo, e il **timer di recupero** sta nello stesso riquadro di **Registra Serie**, in alto, separato da una linea sottile. Prima erano quattro riquadri separati, ognuno con i suoi margini. La pagina si accorcia di circa 60 px, quindi all'apertura serve scorrere meno per arrivare a **💾 Salva Serie**. Vale anche per la super serie, il circuito e gli esercizi a tempo.
 - Cambia solo l'aspetto: comandi, timer e registrazione funzionano come prima. Nessuna migrazione dei dati.

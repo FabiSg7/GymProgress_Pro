@@ -422,7 +422,7 @@
 
     <script>
         // Parametro Globale Unico di Versione dell'Applicazione
-        const APP_VERSION = '1.12.1';
+        const APP_VERSION = '1.13.0';
 
 		// Database pre-caricato completo
 		const initialPlan = {
@@ -470,7 +470,7 @@
 		migrateData();
 
 		let currentSessionSets = [];
-		let currentTargetSets = 0; // n° di serie previste dal target dell'esercizio corrente (per "(last)" e highlight)
+		let currentTargetSets = 0; // n° di serie previste dal target dell'esercizio corrente (per il conteggio delle mancanti e highlight)
         let editingSetIndex = null;
 		let currentEditState = { dayIdx: null, exIdx: null };
 		let volumeChartInstance = null;
@@ -1224,7 +1224,7 @@
 
 			currentCircuit = null;
 			const target = getCalculatedTarget(ex, week);
-			currentTargetSets = target.sets; // per indicatore "(last)" e highlight ultima serie
+			currentTargetSets = target.sets; // per il conteggio delle mancanti e highlight ultima serie
 
             defaultRestSeconds = ex.restSeconds !== undefined ? ex.restSeconds : 90;
             initTimer(defaultRestSeconds);
@@ -1646,20 +1646,30 @@
             }
         }
 
+		// Suffisso del titolo "Registra Serie N" (v1.13.0): quante serie/giri mancano al target, contando
+		// quella che si sta per registrare → "(3)", "(2)", "(ultima)", poi "(concluso)" a target raggiunto.
+		// In modifica il conteggio non c'entra: si segnala solo se la serie corretta è l'ultima prevista.
+		function setProgressTag(nextNum) {
+			if (!(currentTargetSets > 0)) return '';
+			const remaining = currentTargetSets - nextNum + 1;
+			if (remaining === 1) return ` <span class="text-[10px] font-bold text-red-400 uppercase align-middle">(ultima)</span>`;
+			if (editingSetIndex !== null) return '';
+			if (remaining > 1) return ` <span class="text-sm font-bold text-indigo-300">(${remaining})</span>`;
+			return ` <span class="text-[10px] font-bold text-emerald-400 uppercase align-middle">(concluso)</span>`;
+		}
+
 		function updateSetCounter() {
 			const title = document.getElementById('set-counter-title');
 			if (!title) return;
 			// Numero della serie/giro che si sta per registrare (1-based).
 			const nextNum = (editingSetIndex !== null ? editingSetIndex : currentSessionSets.length) + 1;
-			// Suffisso "(ultima)" quando la prossima da registrare è l'ultima serie/giro previsto dal target.
-			const lastTag = (currentTargetSets > 0 && nextNum === currentTargetSets)
-				? ` <span class="text-[10px] font-bold text-red-400 uppercase align-middle">(ultima)</span>` : '';
+			const progressTag = setProgressTag(nextNum);
 			if (currentSessionMode === 'circuit') {
-				title.innerHTML = editingSetIndex !== null ? `Modifica Giro ${nextNum}${lastTag}` : `Registra Giro ${nextNum}${lastTag}`;
+				title.innerHTML = editingSetIndex !== null ? `Modifica Giro ${nextNum}${progressTag}` : `Registra Giro ${nextNum}${progressTag}`;
 			} else if (currentSessionMode === 'superset') {
-				title.innerHTML = editingSetIndex !== null ? `Modifica Giro Super Serie ${nextNum}${lastTag}` : `Registra Super Serie - Giro ${nextNum}${lastTag}`;
+				title.innerHTML = editingSetIndex !== null ? `Modifica Giro Super Serie ${nextNum}${progressTag}` : `Registra Super Serie - Giro ${nextNum}${progressTag}`;
 			} else {
-				title.innerHTML = editingSetIndex !== null ? `Modifica Serie ${nextNum}${lastTag}` : `Registra Serie ${nextNum}${lastTag}`;
+				title.innerHTML = editingSetIndex !== null ? `Modifica Serie ${nextNum}${progressTag}` : `Registra Serie ${nextNum}${progressTag}`;
 			}
 		}
 
