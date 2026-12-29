@@ -48,7 +48,7 @@
             
             <div id="next-day-badge" class="bg-gray-800/80 border border-indigo-500/30 p-3 rounded-xl text-xs mb-3 text-gray-300 flex justify-between items-center">
                 <span>⏮️ Ultimo fatto: <strong class="text-indigo-400" id="last-done-day-name">Nessuno</strong></span>
-                <span class="bg-indigo-900/60 text-indigo-200 px-2.5 py-1 rounded-md text-[10px] font-bold">PROSSIMO SUGGERITO</span>
+                <span id="next-day-name" class="bg-indigo-900/60 text-indigo-200 px-2.5 py-1 rounded-md text-[10px] font-bold"></span>
             </div>
             
             <div class="bg-gray-800 p-4 rounded-xl border border-gray-700 shadow mb-4 space-y-3">
@@ -73,6 +73,7 @@
                 </div>
             </div>
 
+            <p id="empty-day-msg" class="hidden bg-gray-800 p-4 rounded-xl border border-gray-700 shadow text-sm text-gray-400 text-center">Nessun esercizio in questo giorno.<br>Aggiungilo dal tab <strong>Programma</strong>.</p>
             <div id="workout-flow" class="space-y-4">
                 <div id="target-box" class="bg-indigo-950/50 border border-indigo-800 p-4 rounded-xl"></div>
 
@@ -470,6 +471,7 @@
 		let __exIdCounter = 0;
 
 		// Migrazione al modello con id stabili per esercizio (>= v1.2.0). Idempotente.
+		cleanLoadedData();
 		migrateData();
 
 		let currentSessionSets = [];
@@ -581,6 +583,66 @@
 				}
 			}
 			return null;
+		}
+
+		// Riporta ogni campo al tipo previsto: numeri, testo, o uno dei valori ammessi (v1.13.0). Molti
+		// finiscono nell'HTML senza esc() perché sono numeri o codici interni: in un backup modificato da
+		// altri potevano contenere codice. Gira a ogni avvio, quindi copre anche i dati già importati; su
+		// quelli dell'app non cambia nulla. I nomi e le note restano testo libero: li protegge esc().
+		function cleanLoadedData() {
+			const list = (v) => Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : [];
+			const num = (v, fallback) => { const n = parseFloat(v); return Number.isFinite(n) ? n : fallback; };
+			const txt = (v, fallback = '') => v === null || v === undefined ? fallback : String(v);
+			const oneOf = (v, allowed, fallback) => allowed.includes(v) ? v : fallback;
+			// Applica una correzione solo ai campi presenti: quelli assenti hanno già il loro significato.
+			const fix = (o, rules) => Object.keys(rules).forEach(k => { if (o[k] !== undefined) o[k] = rules[k](o[k]); });
+			const cleanItem = (it) => {
+				it.name = txt(it.name, 'Esercizio'); it.reps = num(it.reps, 10); it.weight = num(it.weight, 0);
+			};
+			const cleanExercise = (ex) => {
+				ex.name = txt(ex.name, 'Esercizio');
+				fix(ex, { id: v => txt(v), note: v => txt(v), superSetWith: v => txt(v), restSeconds: v => num(v, 90) });
+				if (ex.type === 'circuit') {
+					ex.rounds = num(ex.rounds, 3);
+					ex.items = list(ex.items);
+					ex.items.forEach(cleanItem);
+					return;
+				}
+				ex.sets = num(ex.sets, 4); ex.reps = num(ex.reps, 10); ex.weight = num(ex.weight, 0);
+				ex.progression = oneOf(ex.progression, ['brunaccioni', 'statico', 'linear_weight', 'linear_reps', 'custom_table', 'libera'], 'statico');
+				fix(ex, {
+					step: v => num(v, 0), rirFixed: v => num(v, 0),
+					exClass: v => oneOf(v, ['fondamentale', 'complementare', 'isolamento'], undefined),
+					rirMode: v => oneOf(v, ['fixed', 'none'], undefined),
+					weeklyTargets: v => list(v).map(t => ({ sets: num(t.sets, ex.sets), reps: num(t.reps, ex.reps), weight: num(t.weight, ex.weight) }))
+				});
+			};
+			const cleanPlan = (plan) => {
+				const days = list(plan && plan.days);
+				days.forEach((day, i) => {
+					day.name = txt(day.name, `Giorno ${i + 1}`);
+					day.exercises = list(day.exercises);
+					day.exercises.forEach(cleanExercise);
+				});
+				return { ...plan, days };
+			};
+			const planType = (v) => oneOf(v, ['brunaccioni', 'custom'], 'brunaccioni');
+			const weeks = (v) => Math.max(1, Math.floor(num(v, 4)));
+
+			db.plan = cleanPlan(db.plan);
+			db.planType = planType(db.planType);
+			db.customWeeks = weeks(db.customWeeks);
+			db.last_day_index = Math.floor(num(db.last_day_index, -1));
+			db.history = list(db.history);
+			db.history.forEach(log => { log.sets = list(log.sets); });
+			db.archives = list(db.archives);
+			db.archives.forEach((arc, i) => {
+				arc.id = num(arc.id, i + 1);
+				arc.name = txt(arc.name, 'Programma');
+				arc.planType = planType(arc.planType);
+				arc.customWeeks = weeks(arc.customWeeks);
+				arc.plan = cleanPlan(arc.plan);
+			});
 		}
 
 		// Migrazione idempotente: assegna id mancanti e converte i vecchi link super serie
@@ -1009,6 +1071,8 @@
 			if (db.plan.days.length === 0) {
 				daySelect.innerHTML = `<option value="">Nessun giorno presente</option>`;
 				document.getElementById('workout-flow')?.classList.add('hidden');
+				document.getElementById('empty-day-msg').classList.add('hidden');
+				updateLastDoneBadge();
 				document.getElementById('workout-exercise-row')?.classList.add('hidden');
 				return;
 			}
@@ -1044,6 +1108,13 @@
 			} else {
 				badgeText.innerText = "Nessuno";
 			}
+			// Prossimo = il giorno con esercizi che segue l'ultimo fatto; dopo l'ultimo si ricomincia.
+			const next = document.getElementById('next-day-name');
+			const days = db.plan.days;
+			const order = days.map((_, i) => days[(db.last_day_index + 1 + i) % days.length]);
+			const nextDay = order.find(d => d.exercises.length > 0);
+			next.classList.toggle('hidden', !nextDay);
+			next.innerText = nextDay ? `Prossimo: ${nextDay.name.split(":")[0]}` : '';
 		}
 
 		function workoutDayOptionsHtml() {
@@ -1092,6 +1163,7 @@
 			const daySel = document.getElementById('workout-day-select');
 			const exSel = document.getElementById('active-exercise-select');
 			if (!daySel || !exSel) return;
+			writeOpenSessions();   // le sessioni puntano agli esercizi della scheda, che può essere cambiata
 			const active = currentExerciseRef && (currentSessionSets.length > 0 || exSel.value !== "");
 			const pos = active ? findExerciseById(currentExerciseRef.id) : null;
 			// Nessun esercizio aperto, o eliminato dalla scheda: si riparte dalla posizione del cursore.
@@ -1110,6 +1182,21 @@
 			persistWorkoutCursor();
 		}
 
+		// Giorno senza esercizi: un avviso al posto di target, timer e campi, che restavano quelli
+		// dell'esercizio di prima. Le sue serie, se ce ne sono, restano fra le sessioni aperte.
+		function showEmptyDay(empty) {
+			document.getElementById('workout-flow').classList.toggle('hidden', empty);
+			document.getElementById('empty-day-msg').classList.toggle('hidden', !empty);
+			if (!empty) return;
+			clearAllStopwatches();
+			resetTimer();
+			currentExerciseRef = null;
+			currentPartnerRef = null;
+			currentCircuit = null;
+			currentSessionSets = [];
+			editingSetIndex = null;
+		}
+
 		// `restoreExIdx` (opzionale): indice esercizio da riselezionare dopo aver ricostruito il menu
 		// (usato dal ripristino del cursore). Se assente o non più valido, resta la prima opzione.
 		function loadPlannedExercises(restoreExIdx) {
@@ -1119,10 +1206,11 @@
 
 			if(dayIdx === "" || !db.plan.days[dayIdx] || db.plan.days[dayIdx].exercises.length === 0) {
 				activeExSelect.innerHTML = `<option value="">Nessun esercizio presente</option>`;
-				document.getElementById('target-box')?.classList.add('hidden');
+				showEmptyDay(true);
+				persistWorkoutCursor();
 				return;
 			}
-			document.getElementById('target-box')?.classList.remove('hidden');
+			showEmptyDay(false);
 			activeExSelect.innerHTML = workoutExerciseOptionsHtml(dayIdx);
 
 			// Riseleziona l'esercizio del cursore se ancora presente tra le opzioni (un secondario
@@ -1510,7 +1598,7 @@
 						<ol class="list-decimal list-inside space-y-0.5 text-sm text-indigo-200">
 							${items.map(it => `<li><strong>${esc(it.name)}</strong> — ${it.reps} ${measureUnit(it)}${(it.weight > 0) ? ` @ ${it.weight} kg` : ''}${isTimed(it) ? ' ⏱️' : ''}${lastLoadHtml(it.name, it.weight, 'pl-4')}</li>`).join('')}
 						</ol>
-						<p class="text-[11px] text-gray-400 italic">Esegui tutti gli esercizi in fila senza pausa; il recupero (${defaultRestSeconds}s) parte a fine giro.</p>
+						<p class="text-[11px] text-gray-400 italic">Esegui tutti gli esercizi in fila senza pausa; ${defaultRestSeconds > 0 ? `il recupero (${defaultRestSeconds}s) parte a fine giro` : 'nessun recupero fra un giro e l\'altro'}.</p>
 						${circuit.note ? `<p class="text-[11px] text-amber-400 italic">📝 Nota: ${esc(circuit.note)}</p>` : ''}
 					</div>
 				`;
@@ -1552,9 +1640,10 @@
             updateWakeLock(); // v1.13.0: cambiando esercizio lo schermo restava acceso a timer fermo
             timerEndTime = null;
             alertFired = false;
-            defaultRestSeconds = seconds || 90;
+            defaultRestSeconds = Number.isFinite(seconds) ? seconds : 90;
             timerTimeLeft = defaultRestSeconds;
-            document.getElementById('timer-container').classList.remove('hidden');
+            // Recupero 0 = nessun recupero: niente timer (v1.13.0, prima diventava 90 secondi).
+            document.getElementById('timer-container').classList.toggle('hidden', defaultRestSeconds === 0);
             updateTimerDisplay();
             setTimerButtonState('idle');
         }
@@ -1705,7 +1794,7 @@
             alertFired = false;
             timerTimeLeft = defaultRestSeconds;
             updateTimerDisplay();
-            startTimerCountdown();
+            if (defaultRestSeconds > 0) startTimerCountdown();
         }
 
         // Se torno sulla scheda / riaccendo lo schermo mentre il recupero è attivo, ricalcolo
@@ -2082,10 +2171,12 @@
 			}
 
 			// Giorno completato → 2) giorno successivo.
-			const dayCount = db.plan.days.length;
+			// I giorni senza esercizi si saltano (v1.13.0): non c'è nulla da completare e ci si restava fermi.
 			const curDay = parseInt(daySel.value, 10) || 0;
-			if (curDay < dayCount - 1) {
-				daySel.value = curDay + 1;
+			const firstDay = Math.max(0, db.plan.days.findIndex(d => d.exercises.length > 0));
+			const nextDay = db.plan.days.findIndex((d, idx) => idx > curDay && d.exercises.length > 0);
+			if (nextDay !== -1) {
+				daySel.value = nextDay;
 				loadPlannedExercises();
 				return 'day';
 			}
@@ -2095,7 +2186,7 @@
 			const curWeek = parseInt(weekSel.value, 10) || 1;
 			if (curWeek < weekCount) {
 				weekSel.value = curWeek + 1;
-				daySel.value = 0;
+				daySel.value = firstDay;
 				loadPlannedExercises();
 				return 'week';
 			}
@@ -2104,7 +2195,7 @@
 			//    Il riepilogo di fine ciclo (consolidamento dei carichi) è mostrato dal chiamante
 			//    DOPO l'alert, per non sovrapporre due dialoghi.
 			weekSel.value = 1;
-			daySel.value = 0;
+			daySel.value = firstDay;
 			loadPlannedExercises();
 			return 'restart';
 		}
@@ -3070,8 +3161,7 @@
 			if (!input) return;
 			const name = input.value.trim();
 			if(name) {
-				db.plan.days.push({ name: name, exercises: [] });
-				db.last_day_index = -1;
+				db.plan.days.push({ name: name, exercises: [] });   // in fondo: "Ultimo fatto" resta valido
 				saveData();
 				syncWorkoutWithPlan();
 				input.value = '';
@@ -3134,6 +3224,12 @@
 			if (choice) saveExerciseFromForm(choice);
 		}
 
+		// Secondi di recupero dal form: 0 è un valore valido, il ripiego vale solo per un campo vuoto.
+		function readRestSeconds(inputId, fallback) {
+			const seconds = parseInt(document.getElementById(inputId).value, 10);
+			return seconds >= 0 ? seconds : fallback;
+		}
+
 		// `historyChoice`: risposta del riquadro "A chi va lo storico?"; assente al primo tentativo.
 		function saveExerciseFromForm(historyChoice = null) {
 			const dayIdx = parseInt(document.getElementById('plan-day-select').value, 10);
@@ -3150,7 +3246,7 @@
 			const sets = parseInt(document.getElementById('plan-sets').value, 10) || 4;
 			const reps = parseInt(document.getElementById('plan-reps').value, 10) || 10;
 			const weight = parseFloat(document.getElementById('plan-weight').value) || 0;
-            const restSeconds = parseInt(document.getElementById('plan-rest').value, 10) || 90;
+            const restSeconds = readRestSeconds('plan-rest', 90);
 			const progression = document.getElementById('plan-progression').value;
 			const step = parseFloat(document.getElementById('plan-step').value) || 2.5;
 			const note = document.getElementById('plan-note').value.trim();
@@ -3168,8 +3264,8 @@
 				for (let w = 1; w <= numWeeks; w++) {
 					const s = parseInt(document.getElementById(`week-${w}-sets`).value, 10) || sets;
 					const r = parseInt(document.getElementById(`week-${w}-reps`).value, 10) || reps;
-					const wt = parseFloat(document.getElementById(`week-${w}-weight`).value) || weight;
-					weeklyTargets.push({ sets: s, reps: r, weight: wt });
+					const wt = parseFloat(document.getElementById(`week-${w}-weight`).value);
+					weeklyTargets.push({ sets: s, reps: r, weight: Number.isFinite(wt) ? wt : weight });   // 0 = corpo libero
 				}
 			}
 
@@ -3274,7 +3370,7 @@
 			if (items.some(it => it.reps <= 0)) return alert("Ogni esercizio del circuito deve avere ripetizioni/secondi > 0.");
 
 			const rounds = parseInt(document.getElementById('plan-circuit-rounds').value, 10) || 1;
-			const restSeconds = parseInt(document.getElementById('plan-circuit-rest').value, 10) || 60;
+			const restSeconds = readRestSeconds('plan-circuit-rest', 60);
 			const note = document.getElementById('plan-circuit-note').value.trim();
 
 			const isEdit = currentEditState.dayIdx !== null && currentEditState.exIdx !== null;
@@ -3443,7 +3539,9 @@
 			if(confirm("Eliminare intero blocco giorno?" + unsavedSetsNote(unsaved))) {
 				unsaved.forEach(s => { recordSession(s); dropSession(s.ex.id); });
 				db.plan.days.splice(dIdx, 1);
-				db.last_day_index = -1;
+				// "Ultimo fatto" è una posizione: si perde solo se è proprio il giorno eliminato.
+				if (db.last_day_index === dIdx) db.last_day_index = -1;
+				else if (db.last_day_index > dIdx) db.last_day_index--;
 				saveData();
 				syncWorkoutWithPlan();
 				renderPlanTab();
@@ -3509,7 +3607,7 @@
 							const detailRow = isCircuit
 								? `<div class="mt-1.5 text-[11px] text-gray-400">
 										<div class="flex justify-between">
-											<span class="text-amber-400 font-bold">🔄 ${ex.rounds || 0} giri | ⏱️ ${ex.restSeconds || 60}s a fine giro</span>
+											<span class="text-amber-400 font-bold">🔄 ${ex.rounds || 0} giri | ⏱️ ${ex.restSeconds ?? 60}s a fine giro</span>
 											<span class="text-amber-400 font-bold uppercase text-[9px]">Circuito</span>
 										</div>
 										<ol class="list-decimal list-inside mt-1 text-gray-300">
@@ -3517,7 +3615,7 @@
 										</ol>
 									</div>`
 								: `<div class="flex justify-between text-gray-400 mt-1.5 text-[11px]">
-										<span>Base: ${ex.sets}x${ex.reps} ${measureUnit(ex)}${(ex.weight > 0) ? ` @ ${ex.weight}kg` : ''} | ⏱️ ${ex.restSeconds || 90}s${isTimed(ex) ? ' · a tempo' : ''}${rirTag(ex)}</span>
+										<span>Base: ${ex.sets}x${ex.reps} ${measureUnit(ex)}${(ex.weight > 0) ? ` @ ${ex.weight}kg` : ''} | ⏱️ ${ex.restSeconds ?? 90}s${isTimed(ex) ? ' · a tempo' : ''}${rirTag(ex)}</span>
 										<span class="text-indigo-400 font-bold uppercase text-[9px]">
 											${ex.progression === 'custom_table' ? 'Tabella Settimanale' : ex.progression}
 										</span>
@@ -3807,13 +3905,12 @@
 		function importDataBackup(event) {
 			const file = event.target.files[0];
 			if (!file) return;
-			
-			if (!file.name.endsWith('.json')) {
+			// Il campo si svuota subito: riscegliendo lo stesso file, dopo un annullamento o un errore, il
+			// browser altrimenti non segnala alcun cambiamento e non succede nulla (v1.13.0).
+			event.target.value = '';
+
+			if (!file.name.toLowerCase().endsWith('.json')) {
 				alert("Errore: Il file selezionato non è un backup valido. Assicurati che l'estensione sia .json");
-				
-				// Svuota l'input così se l'utente ci riclicca lo resetta
-				event.target.value = '';
-				
 				return;
 			}
 			

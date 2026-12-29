@@ -123,6 +123,10 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
 - **Fine mesociclo: la nuova base è il peso tenuto in tutte le serie.** Prima bastava una sola serie più pesante perché l'app proponesse quel peso, già spuntato. Inoltre ora contano solo gli allenamenti del ciclo appena finito: se avevi saltato le settimane di intensità, venivano usate quelle del ciclo precedente.
 - **Rinominare un esercizio non confonde più lo storico.** Se lo stesso nome è usato anche altrove nella scheda, le registrazioni sono in comune: ora l'app ti chiede se lasciarle al nome vecchio o passarle al nuovo. Rinominando una voce di un circuito, il suo storico la segue. Il nome del circuito, invece, non tocca più lo storico.
 - **Il tipo di progressione non si perde cambiando modello.** Modificando un esercizio *Brunaccioni* mentre era attivo il piano *Personalizzato*, o viceversa, la progressione si cancellava. Ora resta nel menu come *non attiva in questo piano*, e torna attiva quando torni a quel modello.
+- **In alto in *Workout* vedi qual è il prossimo giorno** (*Prossimo: Giorno 2*). Prima c'era solo la scritta *Prossimo suggerito*, senza dire quale. *Ultimo fatto* non si azzera più quando aggiungi un giorno alla scheda.
+- **Recupero a 0 secondi.** Ora significa davvero nessun recupero, e il timer non compare. Prima diventava 90 secondi (60 nei circuiti). Anche il peso 0 in una settimana della tabella resta 0.
+- **Giorni senza esercizi.** *Workout* lo dice, invece di lasciare i campi dell'esercizio precedente, e a fine giorno l'app li salta.
+- **Backup più sicuri.** Tutti i dati di un backup vengono riportati a testo o numeri prima di essere usati: un file modificato da altri non può più eseguire codice nell'app. Se annulli un'importazione puoi riscegliere subito lo stesso file.
 - Nessuna migrazione da fare: schede, storico e backup restano validi così come sono, e le serie in corso al momento dell'aggiornamento si ritrovano.
 
 ### v1.12.1
