@@ -105,6 +105,7 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
 - **Accanto a *Registra Serie* vedi quante serie mancano.** Prima compariva solo **(ultima)** sull'ultima serie prevista. Ora il conteggio c'è dalla prima: con 3 serie in programma leggi **(3)**, poi **(2)**, poi **(ultima)** e, quando le hai fatte tutte, **(concluso)** in verde. Il numero conta anche la serie che stai per registrare.
   - Vale anche per i **giri** della super serie e del circuito, e per gli esercizi a tempo.
   - Dopo **(concluso)** puoi comunque registrare serie in più, come prima. Se elimini una serie, il conteggio torna indietro.
+- **Esercizi a tempo: *Avvia / Stop* e *Azzera* ora hanno la stessa dimensione.** Dopo il primo tocco *Avvia* si rimpiccioliva e restava più piccolo di *Azzera*, proprio quando serve fermare il tempo al volo. Ora i due pulsanti sono uguali in ogni stato, quindi *Azzera* non si sposta più sotto il dito.
 - Nessuna migrazione dei dati.
 
 ### v1.12.1

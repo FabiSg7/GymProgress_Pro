@@ -1021,6 +1021,16 @@
 			return `${m}:${String(s).padStart(2, '0')}`;
 		}
 
+		// Pulsante Avvia/Stop/Riprendi del cronometro (v1.13.0): misura e colori in un punto solo.
+		// Prima ogni cambio di stato riscriveva le classi con una misura più piccola di quella iniziale,
+		// e dopo il primo tocco restava più piccolo di "Azzera". La larghezza la dà la griglia a due
+		// colonne uguali che contiene i due pulsanti: non dipende dal testo, quindi restano identici e
+		// "Azzera" non si sposta fra Avvia, Stop e Riprendi.
+		function stopwatchBtnClass(running) {
+			const colors = running ? 'bg-red-500 hover:bg-red-600 text-white' : 'bg-emerald-600 hover:bg-emerald-700 text-slate-900';
+			return `${colors} font-bold py-1.5 rounded text-xs whitespace-nowrap`;
+		}
+
 		// HTML di un blocco input "quantità + carico" per un esercizio nel Workout.
 		// - reps  → campo numerico Ripetizioni
 		// - time  → cronometro conta-secondi (Avvia/Stop/Azzera) che riempie il campo Secondi (editabile)
@@ -1038,8 +1048,10 @@
 						<input type="hidden" id="${repsId}" value="0" data-target="${preReps}">
 						<div class="flex flex-wrap gap-2 items-center">
 							<span id="stopwatch-disp-${repsId}" class="font-mono font-bold text-emerald-400 text-2xl w-16 text-center">0:00</span>
-							<button type="button" id="stopwatch-btn-${repsId}" onclick="toggleStopwatch('${repsId}')" class="bg-emerald-600 hover:bg-emerald-700 text-slate-900 font-bold px-3 py-1.5 rounded text-xs whitespace-nowrap">▶ Avvia</button>
-							<button type="button" onclick="resetStopwatch('${repsId}')" class="bg-gray-700 hover:bg-gray-600 text-white px-3 py-1.5 rounded text-xs whitespace-nowrap">Azzera</button>
+							<div class="flex-1 grid grid-cols-2 gap-2" style="max-width: 10.5rem">
+								<button type="button" id="stopwatch-btn-${repsId}" onclick="toggleStopwatch('${repsId}')" class="${stopwatchBtnClass(false)}">▶ Avvia</button>
+								<button type="button" onclick="resetStopwatch('${repsId}')" class="bg-gray-700 hover:bg-gray-600 text-white py-1.5 rounded text-xs whitespace-nowrap">Azzera</button>
+							</div>
 						</div>
 					</div>`
 				: `<div>
@@ -1150,7 +1162,7 @@
 			// le mani occupate, il telefono si spegne per inattività e l'avviso al target non partirebbe.
 			acquireWakeLock();
 			const btn = document.getElementById(`stopwatch-btn-${repsId}`);
-			if (btn) { btn.innerText = "⏸ Stop"; btn.className = "bg-red-500 hover:bg-red-600 text-white font-bold px-2 py-1 rounded text-[10px]"; }
+			if (btn) { btn.innerText = "⏸ Stop"; btn.className = stopwatchBtnClass(true); }
 			tickStopwatch(repsId);
 		}
 		function tickStopwatch(repsId) {
@@ -1181,7 +1193,7 @@
 			delete exerciseStopwatches[repsId];
 			updateWakeLock(); // cronometro fermato: rilascia lo schermo se nessun altro consumer è attivo
 			const btn = document.getElementById(`stopwatch-btn-${repsId}`);
-			if (btn) { btn.innerText = "▶ Riprendi"; btn.className = "bg-emerald-600 hover:bg-emerald-700 text-slate-900 font-bold px-2 py-1 rounded text-[10px]"; }
+			if (btn) { btn.innerText = "▶ Riprendi"; btn.className = stopwatchBtnClass(false); }
 		}
 		function resetStopwatch(repsId) {
 			const sw = exerciseStopwatches[repsId];
@@ -1196,7 +1208,7 @@
 				disp.classList.add('text-emerald-400');
 			}
 			const btn = document.getElementById(`stopwatch-btn-${repsId}`);
-			if (btn) { btn.innerText = "▶ Avvia"; btn.className = "bg-emerald-600 hover:bg-emerald-700 text-slate-900 font-bold px-2 py-1 rounded text-[10px]"; }
+			if (btn) { btn.innerText = "▶ Avvia"; btn.className = stopwatchBtnClass(false); }
 		}
 		// Ferma e scarta TUTTI i cronometri attivi: chiamato quando si (ri)costruisce una sessione,
 		// così un cronometro lasciato attivo non continua a scrivere su un input non più in pagina.
