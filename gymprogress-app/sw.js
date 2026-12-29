@@ -24,19 +24,48 @@ const CDN_ASSETS = [
 
 // Installazione: gli asset locali sono obbligatori; icone e CDN vengono aggiunti singolarmente
 // con catch, così una risorsa irraggiungibile non pregiudica l'intera installazione (#5a).
+//
+// v1.13.0 — due protezioni, perché una versione nuova non venga registrata con i file di quella vecchia:
+//  1. `cache: 'reload'`: si scarica sempre dalla rete. GitHub Pages fa riusare i file per 10 minuti, e con
+//     due versioni ravvicinate `cache.addAll` riprendeva la copia del browser: il telefono restava fermo
+//     sulla prima fino alla pubblicazione successiva.
+//  2. La pagina scaricata deve essere della versione annunciata da CACHE_NAME. Se non lo è (file pubblicati
+//     uno alla volta, server non ancora aggiornati) l'installazione fallisce: resta attiva la versione che
+//     c'è, e il browser riprova alla prossima apertura.
+// ⚠️ APP_VERSION in index.html e CACHE_NAME qui sopra devono avere lo STESSO numero, altrimenti nessun
+//    telefono si aggiorna più.
+const VERSION = CACHE_NAME.replace('gym-tracker-v', '');
+const PAGES = ['./', './index.html'];
+
+async function downloadLocalAssets() {
+  return Promise.all(LOCAL_ASSETS.map(async (url) => {
+    const response = await fetch(new Request(url, { cache: 'reload' }));
+    if (!response.ok) throw new Error(`SW: ${url} non scaricato (${response.status})`);
+    if (PAGES.includes(url)) {
+      const page = await response.clone().text();
+      if (!page.includes(`APP_VERSION = '${VERSION}'`)) {
+        throw new Error(`SW: ${url} non è ancora la versione ${VERSION}, si riprova alla prossima apertura`);
+      }
+    }
+    return [url, response];
+  }));
+}
+
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      const local = cache.addAll(LOCAL_ASSETS);
-      const cdn = Promise.all(
-        [...OPTIONAL_ASSETS, ...CDN_ASSETS].map((url) => cache.add(url).catch((err) => {
-          console.warn('SW: risorsa non memorizzata in cache (verrà ritentata in runtime):', url, err);
-        }))
-      );
-      return Promise.all([local, cdn]);
-    })
-  );
-  self.skipWaiting();
+  event.waitUntil((async () => {
+    // Prima si scarica e si controlla tutto, poi si scrive: un'installazione fallita non lascia cache a metà.
+    const assets = await downloadLocalAssets();
+    const cache = await caches.open(CACHE_NAME);
+    await Promise.all(assets.map(([url, response]) => cache.put(url, response)));
+    const optional = [
+      ...OPTIONAL_ASSETS.map((url) => new Request(url, { cache: 'reload' })),
+      ...CDN_ASSETS
+    ];
+    await Promise.all(optional.map((item) => cache.add(item).catch((err) => {
+      console.warn('SW: risorsa non memorizzata in cache (verrà ritentata in runtime):', item.url || item, err);
+    })));
+    await self.skipWaiting();
+  })());
 });
 
 // Attivazione: pulizia delle vecchie cache (nome diverso da quello corrente).

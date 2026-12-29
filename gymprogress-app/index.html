@@ -3844,7 +3844,7 @@
                         console.log('Service Worker Registrato correttamente!', reg.scope);
                         // #5c: rileva un nuovo SW in attesa e mostra il banner "Nuova versione".
                         if (reg.waiting && navigator.serviceWorker.controller) {
-                            showUpdateBanner();
+                            announceUpdate();
                         }
                         reg.addEventListener('updatefound', () => {
                             const nw = reg.installing;
@@ -3852,7 +3852,7 @@
                             nw.addEventListener('statechange', () => {
                                 // Nuovo SW installato mentre uno era già attivo = aggiornamento disponibile.
                                 if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-                                    showUpdateBanner();
+                                    announceUpdate();
                                 }
                             });
                         });
@@ -3860,6 +3860,15 @@
                     .catch(err => console.error('Errore Service Worker:', err));
             }
 		});
+
+		// L'indirizzo con cui si registra sw.js contiene la versione: dopo "Ricarica" cambia, il browser
+		// reinstalla lo stesso Service Worker e l'annuncio ricompariva ad app già aggiornata (v1.13.0). C'è
+		// una versione nuova solo se è stata preparata una cache diversa da quella di questa pagina.
+		function announceUpdate() {
+			caches.keys().then(names => {
+				if (names.some(n => n.startsWith('gym-tracker-v') && n !== `gym-tracker-v${APP_VERSION}`)) showUpdateBanner();
+			}).catch(() => {});
+		}
 
 		// Banner discreto: l'utente decide QUANDO ricaricare per applicare l'aggiornamento.
 		function showUpdateBanner() {
