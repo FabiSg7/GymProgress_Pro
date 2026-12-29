@@ -680,7 +680,7 @@
 			writeOpenSessions();
 			if (currentExerciseRef && currentExerciseRef.id === id) {
 				currentSessionSets = [];
-				editingSetIndex = null;
+				if (editingSetIndex !== null) endSetEdit();
 				renderCurrentSets();
 				updateSetCounter();
 			}
@@ -703,6 +703,8 @@
 		// vanno nello storico com'erano, non perse.
 		function initOrRestoreSessionSets() {
 			currentSessionSets = [];
+			editingSetIndex = null;     // una correzione aperta sull'esercizio di prima non riguarda questo
+			fieldsBeforeEdit = null;
 			const id = currentExerciseRef ? currentExerciseRef.id : null;
 			const session = openSessions[id];
 			if (!session) return;
@@ -719,6 +721,12 @@
 			session.ex = currentExerciseRef;
 			session.partner = currentPartnerRef;
 			writeOpenSessions();
+		}
+
+		// Impronta dei dati da cui dipende ciò che il Workout mostra, e quella dell'ultimo disegno.
+		let workoutDrawnFor = null;
+		function workoutData() {
+			return JSON.stringify([db.plan, db.planType, db.customWeeks, db.history.length]);
 		}
 
 		function switchTab(tabId) {
@@ -739,8 +747,12 @@
 			// il flusso: i tab sono solo show/hide CSS, quindi tornando su Workout ritrovo serie e timer
 			// esattamente come li avevo lasciati (fix: cambio tab non azzera più la sessione).
 			if(tabId === 'workout') {
-				const sessionInProgress = currentSessionSets.length > 0 || timerInterval !== null;
-				if (!sessionInProgress) renderWorkoutSelectors();
+				// Conta anche un cronometro avviato, o fermo su un tempo non ancora salvato (v1.13.0).
+				const timing = timedInputs().some(t => exerciseStopwatches[t.id] || parseInt(document.getElementById(t.id)?.value, 10) > 0);
+				const sessionInProgress = currentSessionSets.length > 0 || timerInterval !== null || timing;
+				// Senza sessione si ridisegna solo se scheda o storico sono cambiati: altrimenti si perderebbero
+				// ripetizioni e peso già scritti e non ancora salvati.
+				if (!sessionInProgress && workoutDrawnFor !== workoutData()) renderWorkoutSelectors();
 			}
 			if(tabId === 'plan') {
 				initPlanFormSettings();
@@ -1080,6 +1092,11 @@
 			const pos = active ? findExerciseById(currentExerciseRef.id) : null;
 			// Nessun esercizio aperto, o eliminato dalla scheda: si riparte dalla posizione del cursore.
 			if (!pos) { renderWorkoutSelectors(); return; }
+			const weekSel = document.getElementById('workout-week-select');
+			const week = selectedWorkoutWeek();
+			generateWeeksDropdown();
+			weekSel.value = Math.min(week, weekSel.options.length);
+			if (openSessions[pos.ex.id]) { openSessions[pos.ex.id].week = selectedWorkoutWeek(); writeOpenSessions(); }
 			daySel.innerHTML = workoutDayOptionsHtml();
 			daySel.value = pos.dayIdx;
 			exSel.innerHTML = workoutExerciseOptionsHtml(pos.dayIdx, pos.ex.id);
@@ -1457,9 +1474,9 @@
 
 			initOrRestoreSessionSets();   // riprende le serie lasciate a metà, se ce ne sono
 			markOpenSessionsInMenu();
-            editingSetIndex = null;
 			renderCurrentSets();
 			updateSetCounter();
+			workoutDrawnFor = workoutData();
 		}
 
 		// Costruisce l'intera UI di una sessione CIRCUITO. Ogni "serie" registrata è un GIRO
@@ -1518,9 +1535,9 @@
 
 			initOrRestoreSessionSets();   // riprende i giri lasciati a metà, se ce ne sono
 			markOpenSessionsInMenu();
-			editingSetIndex = null;
 			renderCurrentSets();
 			updateSetCounter();
+			workoutDrawnFor = workoutData();
 		}
 
         // Prepara il timer al valore di riposo dell'esercizio corrente, FERMANDO qualsiasi
@@ -1528,6 +1545,7 @@
         function initTimer(seconds) {
             clearInterval(timerInterval);
             timerInterval = null;
+            updateWakeLock(); // v1.13.0: cambiando esercizio lo schermo restava acceso a timer fermo
             timerEndTime = null;
             alertFired = false;
             defaultRestSeconds = seconds || 90;
@@ -1567,13 +1585,21 @@
         // valido, l'app resta pienamente funzionante (fallback: ricalcolo su visibilitychange). Se poi
         // l'utente blocca lo schermo A MANO, il sistema rilascia comunque il lock → si torna al vecchio
         // comportamento (alert allo sblocco), coperto dal listener visibilitychange qui sotto.
+        // La richiesta è asincrona (v1.13.0): una sola alla volta, altrimenti timer e cronometro avviati
+        // insieme ottenevano due lock e uno, senza più riferimento, teneva acceso lo schermo per sempre. E
+        // se quando arriva la risposta non serve più a nessuno, si rilascia subito.
+        let wakeLockRequested = false;
         async function acquireWakeLock() {
-            if (!('wakeLock' in navigator) || wakeLock) return;
+            if (!('wakeLock' in navigator) || wakeLock || wakeLockRequested) return;
+            wakeLockRequested = true;
             try {
-                wakeLock = await navigator.wakeLock.request('screen');
+                const lock = await navigator.wakeLock.request('screen');
                 // Il sistema può rilasciarlo da sé (es. schermo bloccato a mano): azzera il riferimento.
-                wakeLock.addEventListener('release', () => { wakeLock = null; });
-            } catch (e) { wakeLock = null; /* permesso/gesto non valido: nessun lock, non bloccante */ }
+                lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+                wakeLock = lock;
+            } catch (e) { /* permesso/gesto non valido: nessun lock, non bloccante */ }
+            wakeLockRequested = false;
+            if (!isWakeLockNeeded()) releaseWakeLock();
         }
 
         // Rilascia il Wake Lock (schermo libero di spegnersi). Basso livello: NON chiamarla diretta
@@ -1588,9 +1614,11 @@
         // Decide se lo schermo va tenuto acceso in base a TUTTI i consumer del Wake Lock (v1.8.0):
         // il timer di recupero attivo O almeno un cronometro esercizi-a-tempo attivo. Ogni RILASCIO
         // passa di qui, così fermare un consumer non spegne lo schermo se un altro serve ancora.
+        function isWakeLockNeeded() {
+            return timerInterval !== null || Object.keys(exerciseStopwatches).length > 0;
+        }
         function updateWakeLock() {
-            const needed = (timerInterval !== null) || (Object.keys(exerciseStopwatches).length > 0);
-            if (needed) acquireWakeLock(); else releaseWakeLock();
+            if (isWakeLockNeeded()) acquireWakeLock(); else releaseWakeLock();
         }
 
         // Avvia il countdown (no-op se è già in corso). Usato sia dai pulsanti sia dall'auto-avvio.
@@ -1802,6 +1830,34 @@
 			return "💾 Salva Serie";
 		}
 
+		// Campi dei secondi a video, uno per ogni esercizio a TEMPO della sessione aperta.
+		function timedInputs() {
+			if (currentSessionMode === 'circuit') {
+				const items = (currentCircuit && Array.isArray(currentCircuit.items)) ? currentCircuit.items : [];
+				return items.map((o, i) => ({ id: `input-circuit-reps-${i}`, o })).filter(t => isTimed(t.o));
+			}
+			const list = [{ id: 'input-reps', o: currentExerciseRef }];
+			if (currentSessionMode === 'superset') list.push({ id: 'input-reps-partner', o: currentPartnerRef });
+			return list.filter(t => isTimed(t.o));
+		}
+
+		// Un cronometro a 0 al salvataggio è una dimenticanza: si propone di registrare i secondi previsti,
+		// per chi ha fatto l'esercizio senza avviarlo (v1.13.0, prima finiva nello storico una serie da 0
+		// secondi). false = l'utente ha annullato.
+		function confirmZeroStopwatches() {
+			const zero = timedInputs()
+				.map(t => ({ ...t, el: document.getElementById(t.id) }))
+				.filter(t => t.el && !(parseInt(t.el.value, 10) > 0))
+				.map(t => ({ ...t, target: parseInt(t.el.getAttribute('data-target'), 10) || 0 }));
+			if (zero.length === 0) return true;
+			const question = zero.length === 1
+				? `Il cronometro di "${zero[0].o.name}" è a 0.\n\nRegistro i ${zero[0].target} secondi previsti?`
+				: `Questi cronometri sono a 0: ${zero.map(t => `"${t.o.name}" (${t.target} sec)`).join(', ')}.\n\nRegistro i secondi previsti?`;
+			if (!confirm(question)) return false;
+			zero.forEach(t => setQtyInput(t.id, t.target, true));
+			return true;
+		}
+
 		function addSetToCurrentWorkout() {
 			const dayIdx = document.getElementById('workout-day-select').value;
 			const exIdx = document.getElementById('active-exercise-select').value;
@@ -1811,6 +1867,7 @@
 
 			// Ferma eventuali cronometri attivi prima di leggere i valori (fissa i secondi negli input).
 			Object.keys(exerciseStopwatches).forEach(id => stopStopwatch(id));
+			if (!confirmZeroStopwatches()) return;
 
 			if (currentSessionMode === 'circuit') {
 				const items = (currentCircuit && Array.isArray(currentCircuit.items)) ? currentCircuit.items : [];
@@ -1846,8 +1903,7 @@
 
             if (editingSetIndex !== null) {
                 currentSessionSets[editingSetIndex] = dataPack;
-                editingSetIndex = null;
-                document.getElementById('btn-save-temp-set').innerText = saveButtonLabel();
+                endSetEdit();
             } else {
                 currentSessionSets.push(dataPack);
                 resetTimedInputsForNextSet(); // azzera i cronometri per la serie/giro successivo
@@ -1863,15 +1919,7 @@
 		// cronometri/display), così la serie successiva riparte da zero invece che dall'ultimo valore.
 		// I campi a reps NON vengono toccati (comodo ripartire dallo stesso target di ripetizioni).
 		function resetTimedInputsForNextSet() {
-			if (currentSessionMode === 'circuit') {
-				const items = (currentCircuit && Array.isArray(currentCircuit.items)) ? currentCircuit.items : [];
-				items.forEach((it, i) => { if (isTimed(it)) resetStopwatch(`input-circuit-reps-${i}`); });
-			} else if (currentSessionMode === 'superset') {
-				if (isTimed(currentExerciseRef)) resetStopwatch('input-reps');
-				if (isTimed(currentPartnerRef)) resetStopwatch('input-reps-partner');
-			} else {
-				if (isTimed(currentExerciseRef)) resetStopwatch('input-reps');
-			}
+			timedInputs().forEach(t => resetStopwatch(t.id));
 		}
 
         // Imposta il valore "quantità" di un input in fase di edit, aggiornando ANCHE il display del
@@ -1885,7 +1933,29 @@
             }
         }
 
+		// Ripetizioni e pesi pronti per la serie successiva, com'erano prima di toccare ✏️ (v1.13.0: dopo
+		// "Aggiorna" restavano quelli della serie corretta, e un tap su "Salva" li registrava di nuovo).
+		let fieldsBeforeEdit = null;
+
+		// Chiude la correzione di una serie: campi com'erano, cronometri a 0, pulsante "Salva".
+		function endSetEdit() {
+			editingSetIndex = null;
+			(fieldsBeforeEdit || []).forEach(([id, value]) => {
+				const el = document.getElementById(id);
+				if (el) el.value = value;
+			});
+			fieldsBeforeEdit = null;
+			resetTimedInputsForNextSet();
+			const btn = document.getElementById('btn-save-temp-set');
+			if (btn) btn.innerText = saveButtonLabel();
+		}
+
         function editTemporarySet(index) {
+            // Passando da una correzione a un'altra restano i valori di prima della prima.
+            if (editingSetIndex === null) {
+                fieldsBeforeEdit = [...document.querySelectorAll('#inputs-container input')].map(el => [el.id, el.value]);
+            }
+            resetTimedInputsForNextSet(); // un cronometro in corso riscriverebbe il valore da correggere
             editingSetIndex = index;
             const targetSet = currentSessionSets[index];
 
@@ -1915,8 +1985,7 @@
             if(confirm("Eliminare questa serie dalla sessione corrente?")) {
                 currentSessionSets.splice(index, 1);
                 if (editingSetIndex === index) {
-                    editingSetIndex = null;
-                    document.getElementById('btn-save-temp-set').innerText = saveButtonLabel();
+                    endSetEdit();
                 } else if (editingSetIndex > index) {
                     editingSetIndex--;
                 }
@@ -2417,8 +2486,6 @@
 			if (advance) { finishExercise(returnTo); return; }
 			markOpenSessionsInMenu();
 			updateSetCounter();
-			const saveBtn = document.getElementById('btn-save-temp-set');
-			if (saveBtn) saveBtn.innerText = saveButtonLabel();   // la serie eliminata poteva essere in modifica
 		}
 
 		function archiveCurrentPlan() {
@@ -2572,6 +2639,7 @@
 			currentCircuit = null;
 			currentTargetSets = 0;
 			dropAllSessions();
+			workoutDrawnFor = null;   // la scheda sta per cambiare: il Workout va ridisegnato
 			resetTimer();
 			renderCurrentSets();
 		}
@@ -2636,6 +2704,7 @@
 		function changeGlobalPlanType() {
 			db.planType = document.getElementById('global-plan-type').value;
 			saveData();
+			syncWorkoutWithPlan();
 			initPlanFormSettings();
 			renderPlanTab();
 		}
@@ -2645,6 +2714,7 @@
 			if(val > 0) { 
 				db.customWeeks = val; 
 				saveData(); 
+				syncWorkoutWithPlan();
 				if (document.getElementById('plan-progression').value === "custom_table") {
 					generateWeeklyInputRows(readWeeklyRows());   // le settimane già scritte restano
 				}
