@@ -2646,7 +2646,7 @@
 				db.customWeeks = val; 
 				saveData(); 
 				if (document.getElementById('plan-progression').value === "custom_table") {
-					generateWeeklyInputRows();
+					generateWeeklyInputRows(readWeeklyRows());   // le settimane già scritte restano
 				}
 			}
 		}
@@ -2772,66 +2772,77 @@
 			}
 		}
 
+		// Valori base del form, con gli stessi ripieghi usati al salvataggio.
+		function weeklyBaseValues() {
+			return {
+				sets: parseInt(document.getElementById('plan-sets').value, 10) || 4,
+				reps: parseInt(document.getElementById('plan-reps').value, 10) || 10,
+				weight: parseFloat(document.getElementById('plan-weight').value) || 0
+			};
+		}
+
+		// Una casella della tabella settimanale è "propria" (data-own) se ha un valore diverso da quello
+		// base: i cambi del valore base non la toccano più (v1.13.0, prima riscrivevano tutta la tabella).
+		// Le altre continuano a seguirlo.
+		function markWeeklyOwn(input, field) {
+			input.toggleAttribute('data-own', parseFloat(input.value) !== weeklyBaseValues()[field]);
+		}
+
+		// Le righe a video, nello stesso formato di `weeklyTargets`: per ricostruirle senza perderle.
+		function readWeeklyRows() {
+			const rows = [];
+			for (let w = 1; document.getElementById(`week-${w}-sets`); w++) {
+				const read = (field) => document.getElementById(`week-${w}-${field}`).value;
+				rows.push({ sets: read('sets'), reps: read('reps'), weight: read('weight') });
+			}
+			return rows;
+		}
+
 		function generateWeeklyInputRows(existingTargets = null) {
 			const container = document.getElementById('weekly-rows');
 			if (!container) return;
 			const numWeeks = db.planType === "brunaccioni" ? BRUNACCIONI_WEEKS : db.customWeeks;
-			
+			const base = weeklyBaseValues();
+			const cell = (w, field, placeholder, value, extra = '') => `
+						<div>
+							<input type="number" id="week-${w}-${field}" value="${value}"${extra} ${parseFloat(value) !== base[field] ? 'data-own' : ''} placeholder="${placeholder}" oninput="markWeeklyOwn(this, '${field}')" class="w-full bg-gray-800 border border-gray-600 rounded p-1 text-center text-white text-xs">
+						</div>`;
+
 			let html = "";
-			const baseSets = parseInt(document.getElementById('plan-sets').value, 10) || 4;
-			const baseReps = parseInt(document.getElementById('plan-reps').value, 10) || 10;
-			const baseWeight = parseFloat(document.getElementById('plan-weight').value) || 0;
-
 			for (let w = 1; w <= numWeeks; w++) {
-				let s = baseSets;
-				let r = baseReps;
-				let wt = baseWeight;
-
-				if (existingTargets && existingTargets[w - 1]) {
-					s = existingTargets[w - 1].sets;
-					r = existingTargets[w - 1].reps;
-					wt = existingTargets[w - 1].weight;
-				}
-
+				const row = (existingTargets && existingTargets[w - 1]) || base;
 				html += `
 					<div class="grid grid-cols-4 gap-2 items-center text-xs border-b border-gray-700/50 pb-1.5 last:border-0 last:pb-0">
 						<span class="text-gray-300 font-semibold">Sett. ${w}</span>
-						<div>
-							<input type="number" id="week-${w}-sets" value="${s}" placeholder="Set" class="w-full bg-gray-800 border border-gray-600 rounded p-1 text-center text-white text-xs">
-						</div>
-						<div>
-							<input type="number" id="week-${w}-reps" value="${r}" placeholder="Rep" class="w-full bg-gray-800 border border-gray-600 rounded p-1 text-center text-white text-xs">
-						</div>
-						<div>
-							<input type="number" id="week-${w}-weight" value="${wt}" step="0.5" placeholder="kg" class="w-full bg-gray-800 border border-gray-600 rounded p-1 text-center text-white text-xs">
-						</div>
+						${cell(w, 'sets', 'Set', row.sets)}
+						${cell(w, 'reps', 'Rep', row.reps)}
+						${cell(w, 'weight', 'kg', row.weight, ' step="0.5"')}
 					</div>
 				`;
 			}
 			container.innerHTML = html;
 		}
 
-		function syncWeeklyWithBase() {
-			const baseSets = parseInt(document.getElementById('plan-sets').value, 10) || 4;
-			const baseReps = parseInt(document.getElementById('plan-reps').value, 10) || 10;
-			const baseWeight = parseFloat(document.getElementById('plan-weight').value) || 0;
-			const numWeeks = db.planType === "brunaccioni" ? BRUNACCIONI_WEEKS : db.customWeeks;
-			
-			for (let w = 1; w <= numWeeks; w++) {
-				const sEl = document.getElementById(`week-${w}-sets`);
-				const rEl = document.getElementById(`week-${w}-reps`);
-				const wtEl = document.getElementById(`week-${w}-weight`);
-				if (sEl) sEl.value = baseSets;
-				if (rEl) rEl.value = baseReps;
-				if (wtEl) wtEl.value = baseWeight;
+		// Riporta le caselle ai valori base: tutte (pulsante "Sincronizza"), o solo quelle che lo seguono.
+		function applyWeeklyBase(includeOwn) {
+			const base = weeklyBaseValues();
+			for (let w = 1; document.getElementById(`week-${w}-sets`); w++) {
+				Object.keys(base).forEach(field => {
+					const input = document.getElementById(`week-${w}-${field}`);
+					if (!includeOwn && input.hasAttribute('data-own')) return;
+					input.value = base[field];
+					input.removeAttribute('data-own');
+				});
 			}
 		}
 
+		function syncWeeklyWithBase() {
+			applyWeeklyBase(true);
+		}
+
 		function updateWeeklyInputsRealtime() {
-		  const progMode = document.getElementById('plan-progression').value;
-		  if (db.planType === "custom" && progMode === "custom_table") {
-		    generateWeeklyInputRows();
-		  }
+			const progMode = document.getElementById('plan-progression').value;
+			if (db.planType === "custom" && progMode === "custom_table") applyWeeklyBase(false);
 		}
 
 		// --- Form Pianificazione: commuta tra "Esercizio Singolo" e "Circuito" ---

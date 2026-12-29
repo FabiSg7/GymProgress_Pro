@@ -114,6 +114,7 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
 - **Aggiungendo più esercizi di seguito, il modulo resta sul giorno scelto.** Prima tornava al primo giorno dopo ogni salvataggio, e l'esercizio successivo rischiava di finire nel giorno sbagliato.
 - **Puoi passare da un esercizio all'altro senza perdere le serie.** Prima bastava cambiare esercizio, giorno o settimana per far sparire, senza avviso, quelle non ancora completate. Ora ogni esercizio tiene le sue finché non premi **✅ Esercizio Completato**, anche se chiudi l'app: puoi alternarne due, e nel menu quelli iniziati sono segnati (*Panca · 2 serie in corso*). Cambiando settimana resti sull'esercizio aperto, invece di tornare al primo, e le serie seguono la settimana scelta.
 - **Avviso *Esercizio non completato*.** Se finisci il giorno, o riapri l'app dopo più di 4 ore, e ci sono serie registrate senza aver premuto *Completato*, l'app te lo dice e scegli tu, esercizio per esercizio: **Salva** (con la data in cui le hai fatte), **Completa** (ti riporta all'esercizio, poi riprendi da dov'eri) o **Elimina**.
+- **La tabella settimanale non viene più riscritta quando cambi un valore base.** Bastava portare le serie base da 3 a 4 per riportare al peso base tutte le settimane, senza avviso. Ora i valori diversi da quello base restano, e solo gli altri lo seguono. Anche cambiando la durata del ciclo le settimane già scritte restano. Per riportare tutta la tabella ai valori base c'è sempre *Sincronizza con i valori base*.
 - Nessuna migrazione dei dati.
 
 ### v1.12.1
