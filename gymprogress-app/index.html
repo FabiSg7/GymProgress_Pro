@@ -2244,22 +2244,36 @@
 			`).join('');
 		}
 
+		// Carica una scheda dall'archivio, CHIEDENDO cosa fare dello storico (v1.13.0): fino alla 1.12.1 lo
+		// azzerava sempre, e cambiare scheda costava tutti i grafici.
+		let pendingArchiveId = null;
 		function loadArchivedPlan(id) {
-			if(confirm("Caricando questo programma, lo storico corrente verrà azzerato per far partire il nuovo ciclo da zero. Confermi?")) {
-				const targetArc = db.archives.find(a => a.id === id);
-				if(!targetArc) return;
-				db.plan = JSON.parse(JSON.stringify(targetArc.plan));
-				db.planType = targetArc.planType;
-				db.customWeeks = targetArc.customWeeks;
-				db.history = [];
-				db.last_day_index = -1;
-				db.cursor = null; // nuovo ciclo → riparte da Settimana 1 · Giorno 1 · Esercizio 1
-				clearSessionState(); pendingSessionRestore = null; // scarta la sessione in corso (fix #2)
-				cancelResetForm();   // il form era aperto sulla scheda sostituita
-				saveData();
-				alert(`Programma "${targetArc.name}" caricato!`);
-				switchTab('workout');
-			}
+			const arc = db.archives.find(a => a.id === id);
+			if (!arc) return;
+			pendingArchiveId = id;
+			openHistoryChoice({
+				title: `🔄 Carica «${esc(arc.name)}»`,
+				intro: `Questo programma <strong class="text-gray-200">prenderà il posto</strong> della scheda attuale: se non
+					l'hai salvata nell'archivio, andrà persa.`,
+				apply: 'applyArchivedPlan',
+				confirmLabel: '🔄 Carica il programma'
+			});
+		}
+
+		function applyArchivedPlan(keepHistory) {
+			closeHistoryChoice();
+			const arc = db.archives.find(a => a.id === pendingArchiveId);
+			pendingArchiveId = null;
+			if (!arc) return;
+			const hadHistory = historyChoiceCounts().any;
+			replaceActivePlan(keepHistory, () => {
+				db.plan = JSON.parse(JSON.stringify(arc.plan));
+				db.planType = arc.planType;
+				db.customWeeks = arc.customWeeks;
+			});
+			switchTab('workout');
+			alert(`Programma "${arc.name}" caricato!`
+				+ (hadHistory ? (keepHistory ? " Lo storico è stato conservato." : " Storico svuotato.") : ""));
 		}
 
 		function deleteArchivedPlan(id) {
@@ -2270,69 +2284,119 @@
 			}
 		}
 
-		// Svuota la scheda per progettarne una nuova, CHIEDENDO cosa fare dello storico (v1.9.2).
-		// Fino alla 1.9.1 il confirm diceva solo "svuotare la scheda attuale" ma il codice azzerava
-		// ANCHE db.history: mesi di serie registrate (e tutti i grafici) persi a un clic, senza che
-		// il testo lo lasciasse intuire. Ora sono tre esiti espliciti.
+		// Quante registrazioni ha lo storico e quante serie sono in corso, non ancora completate: sono i dati
+		// in gioco quando la scheda viene sostituita.
+		function historyChoiceCounts() {
+			// Una voce di db.history = un esercizio registrato in una sessione, e contiene N serie:
+			// mostrare le due cifre separate evita di chiamare "serie" quelle che sono registrazioni.
+			const logs = (db.history || []).length;
+			const sets = (db.history || []).reduce((tot, h) => tot + ((h.sets || []).length), 0);
+			const unsaved = currentSessionSets.length;
+			return { logs, sets, unsaved, any: logs > 0 || unsaved > 0 };
+		}
+
+		// Riquadro comune a "Crea Nuovo Programma Vuoto" (v1.9.2) e al caricamento di un archivio (v1.13.0):
+		// conserva lo storico / elimina anche lo storico / annulla.
 		// ⚠️ Overlay DOM e NON due confirm() in sequenza: con un confirm la scelta cadrebbe su
 		// OK/Annulla, e chi premesse "Annulla" credendo di annullare l'operazione si ritroverebbe
 		// lo storico cancellato — la stessa trappola che questa modifica rimuove.
-		function createNewEmptyPlan() {
-			if (document.getElementById('newplan-overlay')) return;   // già aperto: niente doppioni
-			// Una voce di db.history = un esercizio registrato in una sessione, e contiene N serie:
-			// mostrare le due cifre separate evita di chiamare "serie" quelle che sono registrazioni.
-			const logCount = (db.history || []).length;
-			const setCount = (db.history || []).reduce((tot, h) => tot + ((h.sets || []).length), 0);
+		// `apply`: nome della funzione da chiamare con keepHistory true/false.
+		function openHistoryChoice({ title, intro, apply, confirmLabel }) {
+			if (document.getElementById('history-choice-overlay')) return;   // già aperto: niente doppioni
+			const { logs, sets, unsaved, any } = historyChoiceCounts();
+			const inCircuit = currentSessionMode === 'circuit';
+			const unsavedText = `<strong class="text-gray-200">${unsaved}</strong> ${inCircuit
+				? (unsaved === 1 ? 'giro non ancora completato' : 'giri non ancora completati')
+				: (unsaved === 1 ? 'serie non ancora completata' : 'serie non ancora completate')}`;
+			const logsText = `Lo storico contiene <strong class="text-gray-200">${logs}</strong> ${logs === 1 ? 'registrazione' : 'registrazioni'} (${sets} serie in totale)`;
+			const stake = !any ? 'Lo storico è vuoto: non c\'è nulla da perdere.'
+				: unsaved === 0 ? `${logsText}: scegli cosa farne.`
+				: logs === 0 ? `Hai ${unsavedText}: scegli cosa farne.`
+				: `${logsText}. Hai anche ${unsavedText}: se conservi lo storico vengono salvate lì, altrimenti si perdono.`;
+			// Senza storico né serie in corso la scelta non esiste: un solo pulsante di conferma.
+			const actions = !any
+				? `<button onclick="${apply}(false)" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm">${confirmLabel}</button>`
+				: `<button onclick="${apply}(true)" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg text-sm">✅ Conserva lo storico</button>
+					<button onclick="${apply}(false)" class="w-full bg-red-700 hover:bg-red-800 text-white font-semibold py-2.5 rounded-lg text-sm">🗑️ Elimina anche lo storico</button>`;
 			const overlay = document.createElement('div');
-			overlay.id = 'newplan-overlay';
+			overlay.id = 'history-choice-overlay';
 			overlay.className = 'fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4';
-			// Senza storico la scelta non esiste: un solo pulsante di conferma.
-			const actions = logCount === 0
-				? `<button onclick="applyNewEmptyPlan(false)" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm">➕ Svuota la scheda</button>`
-				: `<button onclick="applyNewEmptyPlan(true)" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg text-sm">✅ Conserva lo storico</button>
-				   <button onclick="applyNewEmptyPlan(false)" class="w-full bg-red-700 hover:bg-red-800 text-white font-semibold py-2.5 rounded-lg text-sm">🗑️ Elimina anche lo storico</button>`;
 			overlay.innerHTML = `
 				<div class="bg-gray-800 rounded-2xl border border-indigo-800 max-w-md w-full max-h-[85vh] overflow-y-auto p-4 space-y-3">
-					<h2 class="text-base font-bold text-indigo-300">➕ Nuovo programma vuoto</h2>
+					<h2 class="text-base font-bold text-indigo-300">${title}</h2>
 					<p class="text-[11px] text-gray-400 leading-relaxed">
-						I giorni e gli esercizi della scheda attuale verranno <strong class="text-gray-200">rimossi</strong>
-						(l'archivio delle schede salvate non viene toccato).
-						${logCount === 0
-							? 'Lo storico è vuoto: non c\'è nulla da perdere.'
-							: `Lo storico contiene <strong class="text-gray-200">${logCount}</strong> ${logCount === 1 ? 'registrazione' : 'registrazioni'} (${setCount} serie in totale): scegli cosa farne.`}
+						${intro}
+						${stake}
 					</p>
 					<div class="space-y-2 pt-1">
 						${actions}
-						<button onclick="closeNewPlanChoice()" class="w-full bg-gray-700 hover:bg-gray-600 text-white font-medium py-2.5 rounded-lg text-sm">Annulla</button>
+						<button onclick="closeHistoryChoice()" class="w-full bg-gray-700 hover:bg-gray-600 text-white font-medium py-2.5 rounded-lg text-sm">Annulla</button>
 					</div>
-					${logCount === 0 ? '' : `
+					${!any ? '' : `
 					<p class="text-[10px] text-gray-500 leading-relaxed">
 						Lo storico è collegato agli esercizi per <strong>nome</strong>: se nel nuovo programma
-						riusi gli stessi nomi, i grafici riprendono da dove erano.
+						ci sono gli stessi nomi, i grafici riprendono da dove erano.
 					</p>`}
 				</div>`;
 			document.body.appendChild(overlay);
 		}
 
-		function closeNewPlanChoice() {
-			document.getElementById('newplan-overlay')?.remove();
+		function closeHistoryChoice() {
+			document.getElementById('history-choice-overlay')?.remove();
 		}
 
-		// keepHistory = true → db.history resta intatto; false → comportamento della 1.9.1 (azzerato).
-		// Tutto il resto è azzerato in ENTRAMBI i rami:
-		//  - `cursor` e la sessione in corso sono OBBLIGATORI (regole #10 e #12: un cursore o una
+		// Chiude la sessione in corso senza salvarla: serie, cronometri, timer e copia su disco. Va chiamata
+		// ogni volta che la scheda viene SOSTITUITA: con una sessione aperta switchTab('workout') non
+		// ridisegna, e restava a video l'esercizio della scheda vecchia (v1.13.0).
+		function discardActiveSession() {
+			clearAllStopwatches();
+			currentSessionSets = [];
+			editingSetIndex = null;
+			currentExerciseRef = null;
+			currentPartnerRef = null;
+			currentCircuit = null;
+			currentTargetSets = 0;
+			pendingSessionRestore = null;
+			clearSessionState();
+			resetTimer();
+			renderCurrentSets();
+		}
+
+		// Sostituisce la scheda attiva; `install` scrive quella nuova in `db`. Le serie non ancora completate
+		// seguono lo storico: salvate se lo si conserva, eliminate altrimenti.
+		//  - `cursor` e la sessione in corso si azzerano SEMPRE (regole #10 e #12: un cursore o una
 		//    sessione del vecchio piano riversati su quello nuovo rompono l'app o i dati);
 		//  - `last_day_index` è l'indice di un giorno che non esiste più, quindi va invalidato anche
 		//    conservando lo storico (altrimenti il badge "Ultimo fatto" indicherebbe un giorno del
 		//    NUOVO piano che non è stato eseguito).
-		function applyNewEmptyPlan(keepHistory) {
-			closeNewPlanChoice();
-			db.plan = { days: [] };
+		function replaceActivePlan(keepHistory, install) {
 			if (!keepHistory) db.history = [];
+			else if (currentSessionSets.length > 0 && currentExerciseRef) recordSessionInHistory();
+			discardActiveSession();
+			install();
 			db.last_day_index = -1;
 			db.cursor = null;
-			clearSessionState(); pendingSessionRestore = null; // scarta la sessione in corso (fix #2)
+			cancelResetForm();   // il form era aperto sulla scheda sostituita
 			saveData();
+		}
+
+		// Svuota la scheda per progettarne una nuova, CHIEDENDO cosa fare dello storico (v1.9.2).
+		// Fino alla 1.9.1 il confirm diceva solo "svuotare la scheda attuale" ma il codice azzerava
+		// ANCHE db.history: mesi di serie registrate (e tutti i grafici) persi a un clic, senza che
+		// il testo lo lasciasse intuire.
+		function createNewEmptyPlan() {
+			openHistoryChoice({
+				title: '➕ Nuovo programma vuoto',
+				intro: `I giorni e gli esercizi della scheda attuale verranno <strong class="text-gray-200">rimossi</strong>
+					(l'archivio delle schede salvate non viene toccato).`,
+				apply: 'applyNewEmptyPlan',
+				confirmLabel: '➕ Svuota la scheda'
+			});
+		}
+
+		function applyNewEmptyPlan(keepHistory) {
+			closeHistoryChoice();
+			replaceActivePlan(keepHistory, () => { db.plan = { days: [] }; });
 			switchTab('plan');
 			alert(keepHistory
 				? "Scheda svuotata. Lo storico è stato conservato."
@@ -2784,7 +2848,6 @@
 			saveData();
 			syncWorkoutWithPlan();
 			cancelResetForm();
-			planFormDays = [];   // dopo il salvataggio il form torna al primo giorno
 			renderPlanTab();
 		}
 
@@ -2843,7 +2906,6 @@
 			saveData();
 			syncWorkoutWithPlan();
 			cancelResetForm();
-			planFormDays = [];   // dopo il salvataggio il form torna al primo giorno
 			renderPlanTab();
 		}
 
@@ -3387,7 +3449,7 @@
 		function fullAppReset() {
 			if(confirm("💥 Cancellare tutto DEFINITIVAMENTE? Perderai schede attive, archivio e grafici.")) {
 				localStorage.clear(); // rimuove anche gym_session
-				pendingSessionRestore = null; // niente ripristino di una sessione del vecchio piano (fix #2)
+				discardActiveSession(); // niente sessione né ripristino del vecchio piano (fix #2)
 				db = { history: [], last_day_index: -1, planType: "brunaccioni", customWeeks: 4, plan: JSON.parse(JSON.stringify(initialPlan)), archives: [], cursor: null };
 				cancelResetForm();   // il form era aperto sulla scheda sostituita
 				saveData();
