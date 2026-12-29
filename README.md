@@ -106,6 +106,7 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
   - Vale anche per i **giri** della super serie e del circuito, e per gli esercizi a tempo.
   - Dopo **(concluso)** puoi comunque registrare serie in più, come prima. Se elimini una serie, il conteggio torna indietro.
 - **Esercizi a tempo: *Avvia / Stop* e *Azzera* ora hanno la stessa dimensione.** Dopo il primo tocco *Avvia* si rimpiccioliva e restava più piccolo di *Azzera*, proprio quando serve fermare il tempo al volo. Ora i due pulsanti sono uguali in ogni stato, quindi *Azzera* non si sposta più sotto il dito.
+- **Modificare la scheda durante un esercizio non confonde più le serie.** Se in *Programma* riordinavi o eliminavi esercizi con delle serie già registrate, **✅ Esercizio Completato** le salvava sotto il nome di un altro esercizio. Ora le serie restano all'esercizio che stai facendo, anche se lo sposti o lo rinomini, e al ritorno in *Workout* il menu mostra subito il nuovo ordine. Se elimini proprio l'esercizio in corso, le serie già fatte vengono salvate nello storico (la richiesta di conferma te lo dice).
 - Nessuna migrazione dei dati.
 
 ### v1.12.1

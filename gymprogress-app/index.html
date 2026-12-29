@@ -944,7 +944,7 @@
 			}
 			document.getElementById('workout-flow')?.classList.remove('hidden');
 			document.getElementById('workout-exercise-row')?.classList.remove('hidden');
-			daySelect.innerHTML = db.plan.days.map((day, idx) => `<option value="${idx}">${esc(day.name.split(":")[0])}</option>`).join('');
+			daySelect.innerHTML = workoutDayOptionsHtml();
 
 			// Ripristina la POSIZIONE (settimana + giorno + esercizio) dal cursore persistente,
 			// con clamp ai limiti correnti del piano. Retrocompat: se il cursore non esiste ancora
@@ -976,6 +976,40 @@
 			}
 		}
 
+		function workoutDayOptionsHtml() {
+			return db.plan.days.map((day, idx) => `<option value="${idx}">${esc(day.name.split(":")[0])}</option>`).join('');
+		}
+
+		// Nasconde i "secondari" di una super serie: vengono registrati insieme al primario. `keepId`:
+		// esercizio da elencare comunque (quello in corso, se è diventato secondario nel frattempo).
+		function workoutExerciseOptionsHtml(dayIdx, keepId = null) {
+			return db.plan.days[dayIdx].exercises
+				.map((ex, idx) => ({ ex, idx }))
+				.filter(o => o.ex.id === keepId || !isSecondaryOfSuperSet(dayIdx, o.ex.id))
+				.map(o => `<option value="${o.idx}">${esc(o.ex.name)}</option>`).join('');
+		}
+
+		// Riallinea il Workout dopo una modifica alla scheda (v1.13.0). I menu, il cursore e la sessione
+		// su disco indicano l'esercizio per POSIZIONE: se in Programma la lista cambia, la posizione passa
+		// a un altro esercizio e le serie finivano sotto il suo nome. Qui si ritrova per id quello in corso
+		// e si aggiornano solo le posizioni: serie, timer e cronometro restano come sono.
+		function syncWorkoutWithPlan() {
+			const daySel = document.getElementById('workout-day-select');
+			const exSel = document.getElementById('active-exercise-select');
+			if (!daySel || !exSel) return;
+			const active = currentExerciseRef && (currentSessionSets.length > 0 || exSel.value !== "");
+			const pos = active ? findExerciseById(currentExerciseRef.id) : null;
+			// Nessun esercizio aperto, o eliminato dalla scheda: si riparte dalla posizione del cursore.
+			if (!pos) { renderWorkoutSelectors(); return; }
+			daySel.innerHTML = workoutDayOptionsHtml();
+			daySel.value = pos.dayIdx;
+			exSel.innerHTML = workoutExerciseOptionsHtml(pos.dayIdx, pos.ex.id);
+			exSel.value = pos.exIdx;
+			updateLastDoneBadge();
+			persistWorkoutCursor();
+			persistSessionState();   // il ripristino al riavvio confronta anche la posizione
+		}
+
 		// `restoreExIdx` (opzionale): indice esercizio da riselezionare dopo aver ricostruito il menu
 		// (usato dal ripristino del cursore). Se assente o non più valido, resta la prima opzione.
 		function loadPlannedExercises(restoreExIdx) {
@@ -989,11 +1023,7 @@
 				return;
 			}
 			document.getElementById('target-box')?.classList.remove('hidden');
-			// Nascondi i "secondari" di una super serie: vengono registrati insieme al primario.
-			activeExSelect.innerHTML = db.plan.days[dayIdx].exercises
-				.map((ex, idx) => ({ ex, idx }))
-				.filter(o => !isSecondaryOfSuperSet(dayIdx, o.ex.id))
-				.map(o => `<option value="${o.idx}">${esc(o.ex.name)}</option>`).join('');
+			activeExSelect.innerHTML = workoutExerciseOptionsHtml(dayIdx);
 
 			// Riseleziona l'esercizio del cursore se ancora presente tra le opzioni (un secondario
 			// di super serie non c'è: in tal caso resta la prima opzione, comportamento invariato).
@@ -2056,15 +2086,18 @@
 				: 'Nessun carico modificato: il ciclo si ripete sugli stessi pesi.');
 		}
 
-		function saveCurrentWorkoutSession() {
-			const dayIdx = document.getElementById('workout-day-select').value;
-			const exIdx = document.getElementById('active-exercise-select').value;
+		// Scrive nello storico le serie della sessione in corso. L'esercizio è quello APERTO nel Workout
+		// (currentExerciseRef), non quello che ora occupa la sua posizione in lista (v1.13.0): misura e
+		// carico prescritto sono quelli mostrati mentre lo si eseguiva, il nome è quello attuale.
+		function recordSessionInHistory() {
 			const week = parseInt(document.getElementById('workout-week-select').value, 10);
-			if(dayIdx === "" || exIdx === "" || !db.plan.days[dayIdx] || !db.plan.days[dayIdx].exercises[exIdx]) return;
-			
-			if(currentSessionSets.length === 0) return alert("Inserisci almeno una serie.");
-
-			const ex = db.plan.days[dayIdx].exercises[exIdx];
+			const ex = currentExerciseRef;
+			// Esercizio eliminato, o trasformato in circuito (che nello storico non ha un nome suo): vale il
+			// nome con cui è stato eseguito.
+			const nameOf = (o) => {
+				const pos = findExerciseById(o.id);
+				return (pos && pos.ex.type !== 'circuit') ? pos.ex.name : o.name;
+			};
 			const today = new Date().toLocaleDateString('it-IT');
 			// `targetWeight`: il carico prescritto oggi, lo stesso mostrato nel Target Programmato. Serve
 			// a prefillWeight() per capire se la prescrizione è cambiata da allora (v1.11.0).
@@ -2084,15 +2117,12 @@
 					db.history.push({ date: today, week: week, exercise: it.name, sets: setsForItem, measure: exMeasure(it), targetWeight: parseFloat(it.weight) || 0 });
 				});
 			} else if (currentSessionMode === 'superset') {
-				const partnerId = ex.superSetWith;
-				const partnerEx = db.plan.days[dayIdx].exercises.find(e => e.id === partnerId);
-
-				if (!partnerEx) return alert("Errore partner non trovato.");
+				const partnerEx = currentPartnerRef;
 
 				db.history.push({
 					date: today,
 					week: week,
-					exercise: ex.name,
+					exercise: nameOf(ex),
 					sets: currentSessionSets.map(s => s.exA),
 					measure: exMeasure(ex),
 					targetWeight: targetWeightOf(ex)
@@ -2101,7 +2131,7 @@
 				db.history.push({
 					date: today,
 					week: week,
-					exercise: partnerEx.name,
+					exercise: nameOf(partnerEx),
 					sets: currentSessionSets.map(s => s.exB),
 					measure: exMeasure(partnerEx),
 					targetWeight: targetWeightOf(partnerEx)
@@ -2110,19 +2140,46 @@
 				db.history.push({
 					date: today,
 					week: week,
-					exercise: ex.name,
+					exercise: nameOf(ex),
 					sets: currentSessionSets,
 					measure: exMeasure(ex),
 					targetWeight: targetWeightOf(ex)
 				});
 			}
 
-			db.last_day_index = parseInt(dayIdx, 10);
-			saveData();
 			clearSessionState(); // sessione confluita nello storico: rimuovi il backup su disco (fix #2)
 			currentSessionSets = [];
-            editingSetIndex = null;
+			editingSetIndex = null;
 			renderCurrentSets();
+		}
+
+		// Prima di togliere dalla scheda uno o più esercizi: true se fra questi c'è quello con serie
+		// registrate e non ancora completate.
+		function hasUnsavedSetsOn(exercises) {
+			return currentSessionSets.length > 0 && !!currentExerciseRef && exercises.some(e => e.id === currentExerciseRef.id);
+		}
+
+		// Frase da aggiungere alla richiesta di conferma quando l'eliminazione chiude una sessione in corso.
+		function unsavedSetsNote() {
+			const n = currentSessionSets.length;
+			if (currentSessionMode === 'circuit') {
+				return n === 1 ? "\n\nHai 1 giro registrato e non ancora completato: verrà salvato nello storico."
+					: `\n\nHai ${n} giri registrati e non ancora completati: verranno salvati nello storico.`;
+			}
+			return n === 1 ? "\n\nHai 1 serie registrata e non ancora completata: verrà salvata nello storico."
+				: `\n\nHai ${n} serie registrate e non ancora completate: verranno salvate nello storico.`;
+		}
+
+		function saveCurrentWorkoutSession() {
+			const dayIdx = document.getElementById('workout-day-select').value;
+			const exIdx = document.getElementById('active-exercise-select').value;
+			if(dayIdx === "" || exIdx === "" || !currentExerciseRef) return;
+
+			if(currentSessionSets.length === 0) return alert("Inserisci almeno una serie.");
+
+			recordSessionInHistory();
+			db.last_day_index = parseInt(dayIdx, 10);
+			saveData();
 			updateLastDoneBadge();
 
 			// Avanza il cursore (esercizio → giorno → settimana → ricomincia) e adatta il messaggio.
@@ -2610,6 +2667,7 @@
 				db.plan.days.push({ name: name, exercises: [] });
 				db.last_day_index = -1;
 				saveData();
+				syncWorkoutWithPlan();
 				input.value = '';
 				renderPlanTab();
 			}
@@ -2711,6 +2769,7 @@
 			}
 
 			saveData();
+			syncWorkoutWithPlan();
 			cancelResetForm();
 			renderPlanTab();
 		}
@@ -2768,6 +2827,7 @@
 			db.plan.days[dayIdx].exercises.forEach(e => { if (e.superSetWith === exId) e.superSetWith = ""; });
 
 			saveData();
+			syncWorkoutWithPlan();
 			cancelResetForm();
 			renderPlanTab();
 		}
@@ -2861,8 +2921,10 @@
 		}
 
 		function removeExercise(dIdx, eIdx) {
-			if(confirm("Eliminare l'esercizio?")) {
+			const unsaved = hasUnsavedSetsOn([db.plan.days[dIdx].exercises[eIdx]]);
+			if(confirm("Eliminare l'esercizio?" + (unsaved ? unsavedSetsNote() : ''))) {
 				const removedId = db.plan.days[dIdx].exercises[eIdx].id;
+				if (unsaved) { recordSessionInHistory(); db.last_day_index = dIdx; }
 
 				db.plan.days[dIdx].exercises.splice(eIdx, 1);
 
@@ -2872,12 +2934,21 @@
 				});
 
 				saveData();
+				syncWorkoutWithPlan();
 				renderPlanTab();
 			}
 		}
 
 		function removeDay(dIdx) {
-			if(confirm("Eliminare intero blocco giorno?")) { db.plan.days.splice(dIdx, 1); db.last_day_index = -1; saveData(); renderPlanTab(); }
+			const unsaved = hasUnsavedSetsOn(db.plan.days[dIdx].exercises);
+			if(confirm("Eliminare intero blocco giorno?" + (unsaved ? unsavedSetsNote() : ''))) {
+				if (unsaved) recordSessionInHistory();
+				db.plan.days.splice(dIdx, 1);
+				db.last_day_index = -1;
+				saveData();
+				syncWorkoutWithPlan();
+				renderPlanTab();
+			}
 		}
 
         function moveExerciseUp(dIdx, eIdx) {
@@ -2887,6 +2958,7 @@
             exercises[eIdx] = exercises[eIdx - 1];
             exercises[eIdx - 1] = temp;
             saveData();
+            syncWorkoutWithPlan();
             renderPlanTab();
         }
 
@@ -2897,6 +2969,7 @@
             exercises[eIdx] = exercises[eIdx + 1];
             exercises[eIdx + 1] = temp;
             saveData();
+            syncWorkoutWithPlan();
             renderPlanTab();
         }
 
