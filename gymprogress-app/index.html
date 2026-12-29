@@ -459,7 +459,10 @@
 			// Sostituisce il vecchio calcolo del giorno da (last_day_index+1), che avanzava a OGNI
 			// esercizio salvato e spingeva al giorno successivo anche a giorno non finito, e non
 			// salvava affatto la settimana (che ripartiva da 1 al cambio tab) — fix #1.
-			cursor: JSON.parse(localStorage.getItem('gym_cursor')) || null
+			cursor: JSON.parse(localStorage.getItem('gym_cursor')) || null,
+			// Numero del ciclo in corso (v1.13.0): ogni voce di storico porta il suo, così il riepilogo di fine
+			// mesociclo non pesca le settimane di un ciclo precedente. Le voci più vecchie non ce l'hanno.
+			cycle: parseInt(localStorage.getItem('gym_cycle'), 10) || 1
 		};
 
 		// Contatore per gli id stabili: dichiarato PRIMA di migrateData() (che usa genExId)
@@ -632,6 +635,7 @@
 			localStorage.setItem('gym_plan', JSON.stringify(db.plan));
 			localStorage.setItem('gym_archives', JSON.stringify(db.archives));
 			localStorage.setItem('gym_cursor', JSON.stringify(db.cursor));
+			localStorage.setItem('gym_cycle', db.cycle);
 		}
 
 		// Legge la posizione corrente (settimana/giorno/esercizio) dai tre selettori del Workout
@@ -2125,12 +2129,24 @@
 		// Le caselle arrivano pre-spuntate solo dove il target di picco è stato centrato.
 		let pendingConsolidation = null;
 
+		// Le voci di storico del ciclo in corso. Quelle registrate prima della v1.13.0 non portano il numero
+		// di ciclo: possono appartenere solo al primo, e lì il confine si riconosce dalla settimana che torna
+		// indietro di molto (da 7 a 1). Un passo indietro di una o due settimane è una correzione a mano.
+		function currentCycleHistory() {
+			if (db.cycle > 1) return db.history.filter(h => h.cycle === db.cycle);
+			const week = (h) => parseInt(h.week, 10) || 0;
+			let start = Math.max(0, db.history.length - 1);
+			while (start > 0 && week(db.history[start - 1]) - week(db.history[start]) < 3) start--;
+			return db.history.slice(start);
+		}
+
 		function collectMesocycleOutcome() {
 			const rows = [];
 			// Il consolidamento è del protocollo (blocco intensità S4-S6): nel piano Personalizzato un
 			// esercizio rimasto `progression: 'brunaccioni'` non ha target che salgono, e il riepilogo
 			// mostrerebbe un "picco" che non esiste.
 			if (db.planType !== 'brunaccioni') return rows;
+			const cycleHistory = currentCycleHistory();
 			(db.plan.days || []).forEach((day, dayIdx) => {
 				(day.exercises || []).forEach(ex => {
 					// Circuiti statici per design (v1.5.0) ed esercizi non-target (nessuna progressione
@@ -2139,16 +2155,19 @@
 					const target = getCalculatedTarget(ex, 6);   // settimana di picco del blocco intensità
 					// Storico del blocco intensità (S4-S6). Il match è per NOME: è la sola chiave che lo
 					// storico porta, e la rinomina sicura (v1.2.0) la mantiene allineata al piano.
-					const block = db.history.filter(h => h.exercise === ex.name && h.week >= 4 && h.week <= 6);
-					const peak = block.filter(h => h.week === 6).pop() || null;
+					const block = cycleHistory.filter(h => h.exercise === ex.name && h.week >= 4 && h.week <= 6);
+					const peak = block.filter(h => parseInt(h.week, 10) === 6).pop() || null;
 					const latest = peak || (block.length ? block[block.length - 1] : null);
 					const sets = latest ? (latest.sets || []) : [];
-					const usedWeight = sets.length ? Math.max(...sets.map(s => parseFloat(s.weight) || 0)) : null;
-					// "Centrato" = settimana di picco eseguita con almeno le serie previste e TUTTE le
-					// ripetizioni al target.
-					const peakSets = peak ? (peak.sets || []) : [];
-					const hit = peakSets.length >= target.sets
-						&& peakSets.every(s => (parseInt(s.reps, 10) || 0) >= target.reps);
+					// "Centrato" = settimana di picco eseguita con almeno le serie previste, tutte con le
+					// ripetizioni al target (una serie in più, fatta con meno ripetizioni, non lo annulla).
+					const full = sets.filter(s => (parseInt(s.reps, 10) || 0) >= target.reps);
+					const hit = !!peak && full.length >= target.sets;
+					// La nuova base è il peso più alto TENUTO in tutte le serie previste, non il massimo toccato
+					// (v1.13.0): una sola serie a 50 kg con le altre a 40 proponeva 50. Ordinati i pesi dal più
+					// alto, è quello all'ultima delle serie previste (o fatte, se sono meno).
+					const weights = (hit ? full : sets).map(s => parseFloat(s.weight) || 0).sort((a, b) => b - a);
+					const usedWeight = weights.length ? weights[Math.min(target.sets, weights.length) - 1] : null;
 					rows.push({
 						dayIdx, id: ex.id, name: ex.name,
 						baseWeight: ex.weight, newWeight: usedWeight,
@@ -2175,7 +2194,7 @@
 					: 'nessuna sessione registrata nel blocco intensità';
 				const nuova = canBump
 					? `<span class="text-gray-300">Nuova base: ${r.baseWeight} → <strong class="text-emerald-300">${r.newWeight} kg</strong></span>`
-					: `<span class="text-gray-500">Nessun carico più alto registrato: base invariata (${r.baseWeight} kg)</span>`;
+					: `<span class="text-gray-500">Nessun carico più alto in tutte le serie: base invariata (${r.baseWeight} kg)</span>`;
 				return `
 					<label class="flex items-start gap-2 p-2.5 rounded-lg bg-gray-900/70 border border-gray-700">
 						<input type="checkbox" id="consol-${i}" class="mt-1 accent-emerald-500" ${r.hit && canBump ? 'checked' : ''} ${canBump ? '' : 'disabled'}>
@@ -2195,7 +2214,7 @@
 					<h2 class="text-base font-bold text-indigo-300">🏁 Mesociclo completato</h2>
 					<p class="text-[11px] text-gray-400 leading-relaxed">
 						Spunta gli esercizi su cui vuoi <strong class="text-gray-200">consolidare il carico</strong>:
-						la nuova base sarà il peso che hai davvero usato nel blocco intensità e il prossimo ciclo
+						la nuova base sarà il peso più alto che hai tenuto in tutte le serie, e il prossimo ciclo
 						ripartirà da lì. Chi resta senza spunta ripete il ciclo allo stesso carico.
 					</p>
 					<div class="space-y-2">${items}</div>
@@ -2274,12 +2293,12 @@
 						.filter(Boolean);
 					if (setsForItem.length === 0) return;
 					// Item di circuito: il target è il peso del piano, senza progressione (regola #8).
-					db.history.push({ date, week, exercise: it.name, sets: setsForItem, measure: exMeasure(it), targetWeight: parseFloat(it.weight) || 0 });
+					db.history.push({ date, week, exercise: it.name, sets: setsForItem, measure: exMeasure(it), targetWeight: parseFloat(it.weight) || 0, cycle: db.cycle });
 				});
 				return;
 			}
 			const push = (o, sets) => db.history.push({
-				date, week, exercise: currentNameOf(o), sets, measure: exMeasure(o), targetWeight: targetWeightOf(o)
+				date, week, exercise: currentNameOf(o), sets, measure: exMeasure(o), targetWeight: targetWeightOf(o), cycle: db.cycle
 			});
 			if (session.mode === 'superset') {
 				push(ex, session.sets.map(s => s.exA));
@@ -2366,6 +2385,8 @@
 			// Mesociclo concluso → riepilogo con consolidamento dei carichi (v1.9.0). Va DOPO l'alert:
 			// è un overlay, e mostrarlo prima lo lascerebbe sotto un dialogo nativo bloccante.
 			if (review) reviewMesocycleEnd();
+			// Da qui in poi le registrazioni sono del ciclo nuovo. Dopo il riepilogo, che legge quello finito.
+			if (phase === 'restart') { db.cycle++; saveData(); }
 		}
 
 		// Porta il Workout su un esercizio, dato il suo id. false = non è più in scheda.
@@ -2395,7 +2416,7 @@
 		}
 
 		function checkForgottenSessions() {
-			if (unfinishedState || document.getElementById('consol-overlay') || document.getElementById('history-choice-overlay')) return;
+			if (unfinishedState || ['consol-overlay', 'history-choice-overlay', 'rename-overlay'].some(id => document.getElementById(id))) return;
 			const entries = Object.entries(openSessions);
 			// Avviso di fine giorno rimasto senza risposta (app chiusa): riprende da lì.
 			if (entries.some(([, s]) => s.dayEnd)) { showUnfinished(true); return; }
@@ -2656,6 +2677,7 @@
 			else Object.values(openSessions).forEach(s => recordSession(s));
 			discardActiveSession();
 			install();
+			db.cycle++;   // scheda nuova, ciclo nuovo
 			db.last_day_index = -1;
 			db.cursor = null;
 			cancelResetForm();   // il form era aperto sulla scheda sostituita
@@ -2721,6 +2743,11 @@
 			}
 		}
 
+		const PROGRESSION_NAMES = {
+			brunaccioni: 'Brunaccioni', linear_weight: 'Incremento lineare carico', linear_reps: 'Incremento lineare reps',
+			custom_table: 'Tabella settimanale', libera: 'Libera'
+		};
+
 		// Come il menu del partner e quello del giorno, si ricostruisce a ogni apertura di Programma: la voce
 		// scelta va rimessa, altrimenti un form lasciato a metà tornava in silenzio alla prima (v1.13.0).
 		function populateProgressionDropdownOptions() {
@@ -2737,6 +2764,13 @@
 					<option value="custom_table">Tabella Settimanale (Personalizza ogni settimana)</option>
 					<option value="libera">Libera / Variazione Manuale</option>
 				`;
+			}
+			// Esercizio in modifica con una progressione dell'altro modello: senza la sua voce il menu restava
+			// vuoto e "Aggiorna" la cancellava, anche tornando poi a quel modello (v1.13.0).
+			const edited = currentEditState.id !== null ? findExerciseById(currentEditState.id) : null;
+			const saved = edited ? edited.ex.progression : null;
+			if (PROGRESSION_NAMES[saved] && ![...select.options].some(o => o.value === saved)) {
+				select.add(new Option(`${PROGRESSION_NAMES[saved]} (non attiva in questo piano)`, saved));
 			}
 			const kept = [...select.options].some(o => o.value === chosen);
 			if (kept) select.value = chosen;
@@ -3045,14 +3079,70 @@
 			}
 		}
 
-		function saveExerciseFromForm() {
+		// ============================================================================
+		// RINOMINA E STORICO
+		// ============================================================================
+		// Lo storico è collegato ai NOMI (esercizi e voci di circuito): rinominando, le registrazioni devono
+		// seguire il nome nuovo o il grafico si spezza. Se però il nome vecchio è usato anche altrove nella
+		// scheda le registrazioni sono in comune e non si possono dividere: decide l'utente (v1.13.0, prima
+		// passavano tutte al nome nuovo e l'omonimo restava senza).
+
+		function planUsesName(name, exceptId) {
+			return db.plan.days.some(day => day.exercises.some(e => e.id !== exceptId
+				&& (e.type === 'circuit' ? (e.items || []).some(it => it.name === name) : e.name === name)));
+		}
+
+		// Applica le rinomine [{ from, to, shared }] allo storico. `choice`: 'move' | 'keep' per i nomi in
+		// comune. false = serve la scelta dell'utente: si apre il riquadro e il salvataggio si ferma, con il
+		// form intatto; la risposta lo fa ripartire.
+		function renameInHistory(renames, choice) {
+			const inHistory = renames.filter(r => db.history.some(log => log.exercise === r.from));
+			const shared = inHistory.filter(r => r.shared);
+			if (shared.length > 0 && !choice) { openRenameChoice(shared); return false; }
+			// Una passata sola: con due voci che si scambiano il nome, due passate le unirebbero.
+			const names = new Map(inHistory.filter(r => !r.shared || choice === 'move').map(r => [r.from, r.to]));
+			db.history.forEach(log => { if (names.has(log.exercise)) log.exercise = names.get(log.exercise); });
+			return true;
+		}
+
+		function openRenameChoice(shared) {
+			if (document.getElementById('rename-overlay')) return;
+			const one = shared.length === 1;
+			const list = shared.map(r => `<strong class="text-gray-200">${esc(r.from)}</strong> → <strong class="text-gray-200">${esc(r.to)}</strong>`).join('<br>');
+			const overlay = document.createElement('div');
+			overlay.id = 'rename-overlay';
+			overlay.className = 'fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4';
+			overlay.innerHTML = `
+				<div class="bg-gray-800 rounded-2xl border border-indigo-800 max-w-md w-full max-h-[85vh] overflow-y-auto p-4 space-y-3">
+					<h2 class="text-base font-bold text-indigo-300">✏️ A chi va lo storico?</h2>
+					<p class="text-xs text-gray-300">${list}</p>
+					<p class="text-[11px] text-gray-400 leading-relaxed">
+						${one ? 'Il nome vecchio è usato' : 'I nomi vecchi sono usati'} anche in un altro punto della scheda. Le registrazioni
+						fatte finora sono in comune e non si possono dividere: scegli a chi lasciarle.
+					</p>
+					<div class="space-y-2 pt-1">
+						<button onclick="answerRenameChoice('keep')" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-lg text-sm">${one ? 'Al nome vecchio' : 'Ai nomi vecchi'}</button>
+						<button onclick="answerRenameChoice('move')" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-lg text-sm">${one ? 'Al nome nuovo' : 'Ai nomi nuovi'}</button>
+						<button onclick="answerRenameChoice(null)" class="w-full bg-gray-700 hover:bg-gray-600 text-white font-medium py-2.5 rounded-lg text-sm">Annulla</button>
+					</div>
+				</div>`;
+			document.body.appendChild(overlay);
+		}
+
+		function answerRenameChoice(choice) {
+			document.getElementById('rename-overlay')?.remove();
+			if (choice) saveExerciseFromForm(choice);
+		}
+
+		// `historyChoice`: risposta del riquadro "A chi va lo storico?"; assente al primo tentativo.
+		function saveExerciseFromForm(historyChoice = null) {
 			const dayIdx = parseInt(document.getElementById('plan-day-select').value, 10);
 			const name = document.getElementById('plan-exercise-name').value.trim();
 			const entryType = document.getElementById('plan-entry-type').value;
 
 			// Ramo CIRCUITO: struttura dati e validazione dedicate; niente progressione/super serie.
 			if (entryType === 'circuit') {
-				saveCircuitFromForm(dayIdx, name);
+				saveCircuitFromForm(dayIdx, name, historyChoice);
 				return;
 			}
 
@@ -3089,8 +3179,13 @@
 			const oldName = existingEx ? existingEx.name : "";
 
 			// Rinomina sicura: il grafico raggruppa per nome, quindi propaga il nuovo nome allo storico.
-			if (isEdit && oldName && oldName !== name) {
-				db.history.forEach(log => { if (log.exercise === oldName) log.exercise = name; });
+			// Un circuito non ha registrazioni a suo nome: trasformandolo in esercizio non c'è nulla da spostare.
+			if (isEdit && oldName && oldName !== name && existingEx.type !== 'circuit') {
+				if (!renameInHistory([{ from: oldName, to: name, shared: planUsesName(oldName, exId) }], historyChoice)) return;
+			}
+			// Progressione non attiva in questo piano, lasciata com'era: la sua tabella non è nel form.
+			if (db.planType !== "custom" && progression === "custom_table" && existingEx && Array.isArray(existingEx.weeklyTargets)) {
+				weeklyTargets = existingEx.weeklyTargets;
 			}
 
 			// Il link super serie viene applicato dopo l'inserimento; qui parte azzerato.
@@ -3146,9 +3241,24 @@
 			renderPlanTab();
 		}
 
+		// Giri già registrati e non ancora completati: le voci rinominate prendono il nome nuovo.
+		function renameInOpenCircuit(exId, renames) {
+			const session = openSessions[exId];
+			if (!session || session.mode !== 'circuit' || renames.length === 0) return;
+			const names = new Map(renames.map(r => [r.from, r.to]));
+			const renamed = (it) => ({ ...it, name: names.has(it.name) ? names.get(it.name) : it.name });
+			session.ex = { ...session.ex, items: (session.ex.items || []).map(renamed) };
+			session.sets.forEach(round => { round.items = (round.items || []).map(renamed); });
+			if (currentExerciseRef && currentExerciseRef.id === exId) {
+				currentExerciseRef = currentCircuit = session.ex;
+				renderCurrentSets();
+			}
+			writeOpenSessions();
+		}
+
 		// Salvataggio di un blocco CIRCUITO dal form di Pianificazione (create o edit).
 		// Un circuito è un esercizio con type:'circuit', senza progressione né super serie.
-		function saveCircuitFromForm(dayIdx, name) {
+		function saveCircuitFromForm(dayIdx, name, historyChoice) {
 			if (isNaN(dayIdx) || !name) return alert("Compila il nome del circuito.");
 
 			syncCircuitDraftFromInputs();
@@ -3170,14 +3280,19 @@
 			const isEdit = currentEditState.dayIdx !== null && currentEditState.exIdx !== null;
 			const existingEx = isEdit ? db.plan.days[currentEditState.dayIdx].exercises[currentEditState.exIdx] : null;
 			const exId = existingEx && existingEx.id ? existingEx.id : genExId();
-			const oldName = existingEx ? existingEx.name : "";
 
-			// Rinomina sicura del circuito: propaga il nuovo nome del blocco allo storico
-			// SOLO se coincide con quello vecchio (le voci di storico usano i NOMI degli item,
-			// non il nome del circuito; ma se un item si chiama come il circuito lo rispettiamo).
-			if (isEdit && oldName && oldName !== name) {
-				db.history.forEach(log => { if (log.exercise === oldName) log.exercise = name; });
-			}
+			// Rinomina sicura: lo storico usa i nomi delle VOCI, mai quello del circuito. `savedName` è il nome
+			// con cui la voce era in scheda: la segue anche se viene spostata su o giù nel form.
+			const newName = (it) => String(it.name || "").trim();
+			const renames = circuitDraftItems
+				.filter(it => it.savedName && newName(it) && newName(it) !== it.savedName)
+				.map(it => ({
+					from: it.savedName, to: newName(it),
+					shared: planUsesName(it.savedName, exId)
+						|| circuitDraftItems.some(o => newName(o) === it.savedName && (!o.savedName || o.savedName === it.savedName))
+				}));
+			if (!renameInHistory(renames, historyChoice)) return;
+			renameInOpenCircuit(exId, renames);
 
 			const circuitData = { id: exId, type: 'circuit', name, rounds, restSeconds, note, items };
 
@@ -3217,7 +3332,7 @@
 				document.getElementById('plan-circuit-rest').value = ex.restSeconds !== undefined ? ex.restSeconds : 60;
 				document.getElementById('plan-circuit-note').value = ex.note || '';
 				// Copia profonda degli item nella bozza (per non mutare il piano durante l'edit).
-				circuitDraftItems = (ex.items || []).map(it => ({ name: it.name, reps: it.reps, weight: it.weight, measure: exMeasure(it) }));
+				circuitDraftItems = (ex.items || []).map(it => ({ name: it.name, savedName: it.name, reps: it.reps, weight: it.weight, measure: exMeasure(it) }));
 				if (circuitDraftItems.length === 0) circuitDraftItems.push({ name: "", reps: 10, weight: 0, measure: 'reps' });
 				toggleExerciseFormType();
 				document.getElementById('form-exercise-title').innerText = "✏️ Modifica Circuito";
@@ -3237,7 +3352,7 @@
 			document.getElementById('plan-weight').value = ex.weight;
             document.getElementById('plan-rest').value = ex.restSeconds !== undefined ? ex.restSeconds : 90;
 			populateProgressionDropdownOptions();
-			document.getElementById('plan-progression').value = ex.progression;
+			document.getElementById('plan-progression').value = ex.progression || 'statico';   // vuota: persa fino alla 1.12.1
 			document.getElementById('plan-step').value = ex.step !== undefined ? ex.step : 2.5;
 			document.getElementById('plan-note').value = ex.note || '';
 			// Intensità percepita (v1.10.0): campi assenti ⇒ automatico. Il valore fisso è riportato nel
@@ -3293,6 +3408,7 @@
 			document.getElementById('form-exercise-title').innerText = "2. Aggiungi Esercizio alla Scheda";
 			document.getElementById('btn-save-exercise').innerText = "Salva Esercizio";
 			document.getElementById('btn-cancel-edit').classList.add('hidden');
+			populateProgressionDropdownOptions();   // toglie l'eventuale voce "non attiva in questo piano"
 			document.getElementById('plan-progression').value = db.planType === 'brunaccioni' ? 'brunaccioni' : 'statico';
 			// Intensità percepita: si riparte da "automatico" (nessun campo scritto sull'esercizio).
 			const exClassSel = document.getElementById('plan-exclass'); if (exClassSel) exClassSel.value = '';
@@ -3715,6 +3831,7 @@
 							db.archives = importedDb.archives || [];
 							// Cursore posizione: presente dai backup ≥ v1.7.0; assente nei vecchi → null (riparte da S1·G1·E1).
 							db.cursor = importedDb.cursor || null;
+							db.cycle = parseInt(importedDb.cycle, 10) || 1;   // assente nei backup prima della v1.13.0
 
 							saveData();
 							dropAllSessions(); // scarta le sessioni del vecchio piano prima del reload (fix #2)
@@ -3745,7 +3862,7 @@
 			if(confirm("💥 Cancellare tutto DEFINITIVAMENTE? Perderai schede attive, archivio e grafici.")) {
 				localStorage.clear(); // rimuove anche le sessioni aperte
 				discardActiveSession(); // niente sessione né ripristino del vecchio piano (fix #2)
-				db = { history: [], last_day_index: -1, planType: "brunaccioni", customWeeks: 4, plan: JSON.parse(JSON.stringify(initialPlan)), archives: [], cursor: null };
+				db = { history: [], last_day_index: -1, planType: "brunaccioni", customWeeks: 4, plan: JSON.parse(JSON.stringify(initialPlan)), archives: [], cursor: null, cycle: 1 };
 				cancelResetForm();   // il form era aperto sulla scheda sostituita
 				saveData();
 				switchTab('workout');

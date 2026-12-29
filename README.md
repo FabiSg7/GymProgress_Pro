@@ -120,6 +120,9 @@ I dati vivono nel `localStorage` del browser: **cancellare i dati di navigazione
 - **Niente più serie da 0 secondi negli esercizi a tempo.** Se salvi con il cronometro a 0 l'app te lo dice e ti propone di registrare i secondi previsti, utile se hai fatto l'esercizio senza avviarlo. Con *Annulla* non salva nulla.
 - **Dopo aver corretto una serie (✏️) riparti dai valori giusti.** Ripetizioni e peso tornano a com'erano prima della correzione e il cronometro riparte da 0. Prima restavano quelli della serie corretta, e finivano nella serie dopo.
 - **Cronometro e valori già scritti restano quando cambi tab.** Durante la prima serie bastava guardare un altro tab per azzerare il cronometro e perdere ripetizioni e peso non ancora salvati.
+- **Fine mesociclo: la nuova base è il peso tenuto in tutte le serie.** Prima bastava una sola serie più pesante perché l'app proponesse quel peso, già spuntato. Inoltre ora contano solo gli allenamenti del ciclo appena finito: se avevi saltato le settimane di intensità, venivano usate quelle del ciclo precedente.
+- **Rinominare un esercizio non confonde più lo storico.** Se lo stesso nome è usato anche altrove nella scheda, le registrazioni sono in comune: ora l'app ti chiede se lasciarle al nome vecchio o passarle al nuovo. Rinominando una voce di un circuito, il suo storico la segue. Il nome del circuito, invece, non tocca più lo storico.
+- **Il tipo di progressione non si perde cambiando modello.** Modificando un esercizio *Brunaccioni* mentre era attivo il piano *Personalizzato*, o viceversa, la progressione si cancellava. Ora resta nel menu come *non attiva in questo piano*, e torna attiva quando torni a quel modello.
 - Nessuna migrazione da fare: schede, storico e backup restano validi così come sono, e le serie in corso al momento dell'aggiornamento si ritrovano.
 
 ### v1.12.1
